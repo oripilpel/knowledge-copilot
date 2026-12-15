@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-import anthropic
 import pydantic
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .agent import AgentDeps, answer_question
 from .config import BACKEND_NAME, Config, load_config
 from .documents import ValidationError, add_document, seed_sample_documents
+from .errors import describe_error
 from .evals import load_dataset, start_eval_run
 from .llm import ModelClient, create_model_client
 from .schemas import ApiError, ChatEvent, ChatRequest, DocumentInfo, EvalCase, EvalRun, Health, Run
@@ -21,34 +21,11 @@ from .store import Store
 
 WEB_ORIGIN = "http://localhost:5173"  # the Vite dev server; it normally proxies /api, so this is a fallback
 
-_OFFLINE_HINT = "Set ANTHROPIC_API_KEY, or start the server with LLM_MODE=mock to run offline."
-_CREDENTIALS = re.compile(r"api[_ ]?key|auth(entication)?[_ ]?token|credentials", re.IGNORECASE)
-_INTEGER = re.compile(r"-?[0-9]+")
+_INTEGER = re.compile(r"[0-9]{1,15}")
 _NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ApiError}}
 
 # A chat run keeps going after its client disconnects (the run is still stored), so its task is held here.
 _chat_tasks: set[asyncio.Task[None]] = set()
-
-
-def describe_error(error: BaseException) -> tuple[int, str]:
-    """Map an error to a status and a message that is safe and useful to show in the UI."""
-    if isinstance(error, ValidationError):
-        return 400, str(error)
-    if isinstance(error, anthropic.AuthenticationError):
-        return 502, f"Claude rejected the credentials. {_OFFLINE_HINT}"
-    if isinstance(error, anthropic.RateLimitError):
-        return 502, "Claude is rate limiting requests. Try again in a moment."
-    if isinstance(error, anthropic.APIStatusError):
-        return 502, f"Claude API error {error.status_code}: {error.message}"
-    if isinstance(error, anthropic.APIConnectionError):
-        return 502, "Could not reach the Claude API. Check the network connection."
-    if isinstance(error, anthropic.APIError):
-        return 502, f"Claude API error: {error.message}"
-    # With nothing configured the SDK raises CredentialsError or, on the first request, a plain TypeError
-    # ("Could not resolve authentication method. Expected one of api_key, auth_token, ...").
-    if isinstance(error, anthropic.CredentialsError) or _CREDENTIALS.search(str(error)):
-        return 502, f"No Claude credentials found. {_OFFLINE_HINT}"
-    return 500, str(error) or "Unexpected server error."
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -174,8 +151,11 @@ async def start_eval(request: Request) -> EvalRun | JSONResponse:
     """Starts an eval run in the background and returns it at once; the UI polls for progress."""
     deps = _deps(request)
     config: Config = request.app.state.config
-    if not deps.store.list_documents():
+    if not deps.store.has_documents():
         return _error(409, "The knowledge base is empty. Load the sample documents first.")
+    # One run at a time: each run makes dozens of model calls, so overlapping runs would multiply the spend.
+    if deps.store.has_running_eval_run():
+        return _error(409, "An eval run is already in progress. Wait for it to finish.")
     run, _done = start_eval_run(deps, load_dataset(config.shared_dir), config.eval_concurrency)
     return run
 

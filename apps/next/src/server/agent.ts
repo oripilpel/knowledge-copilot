@@ -230,14 +230,16 @@ export async function answerQuestion(deps: AgentDeps, question: string, options:
   }
 
   const citedIds = extractCitationIds(answer);
+  const citations = citedIds.flatMap((id) => retrieved.get(id) ?? []);
   const run = store.insertRun({
     question,
     answer,
-    citations: citedIds.flatMap((id) => retrieved.get(id) ?? []),
+    citations,
     invalid_citations: citedIds.filter((id) => !retrieved.has(id)),
     retrieved_chunk_ids: [...retrieved.keys()],
     retrieved_docs: [...new Set([...retrieved.values()].map((c) => c.doc_name))],
-    abstained,
+    // The agent may report a gap and then find the answer after all; a cited answer is not a refusal.
+    abstained: abstained && citations.length === 0,
     steps,
     usage,
     cost_usd: costUsd(model.model, usage),

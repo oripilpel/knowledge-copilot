@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass
 
 MAX_CHUNK_CHARS = 900
+# A heading is copied onto every passage beneath it, so an unbounded one would multiply the stored text.
+MAX_HEADING_CHARS = 120
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
@@ -31,7 +33,7 @@ def chunk_document(content: str, max_chars: int = MAX_CHUNK_CHARS) -> list[Chunk
             lines.append(line)
             continue
         sections.append((heading, lines))
-        text = match.group(2).strip()
+        text = match.group(2).strip()[:MAX_HEADING_CHARS]
         if len(match.group(1)) == 1:
             title = text
             heading = text

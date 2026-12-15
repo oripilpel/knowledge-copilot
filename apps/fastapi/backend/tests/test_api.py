@@ -142,7 +142,9 @@ def test_chat_turns_a_failure_during_the_run_into_a_final_error_line(tmp_path: P
     model.turn = failing_turn  # type: ignore[method-assign]
     config = Config("mock", "m", "m", "medium", str(tmp_path / "api.db"), SHARED_DIR)
     with TestClient(create_app(config, model)) as client:
-        assert chat_events(client, {"question": QUESTION}) == [{"type": "error", "message": "upstream unavailable"}]
+        assert chat_events(client, {"question": QUESTION}) == [
+            {"type": "error", "message": "Something went wrong on the server. The details are in the server log."}
+        ]
 
 
 @pytest.mark.parametrize(
@@ -220,3 +222,10 @@ def test_eval_run_starts_in_the_background_and_completes_with_a_summary(client: 
         response = client.get(f"/api/evals/runs/{missing}")
         assert response.status_code == 404
         assert response.json() == {"error": "Eval run not found."}
+
+
+def test_path_ids_must_be_plain_decimal_digits(client: TestClient) -> None:
+    doc = client.post("/api/documents", json={"name": "a.md", "content": "Some text."}).json()
+    for bad in ("1.0", "1e0", "-1", "9" * 30):
+        assert client.delete(f"/api/documents/{bad}").status_code == 404
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 204

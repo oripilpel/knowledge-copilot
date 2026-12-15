@@ -15,8 +15,8 @@ _CITATION = re.compile(r"\[c([0-9]+)\]")
 
 
 def content_tokens(text: str) -> list[str]:
-    """Lowercased word tokens (letters and digits of any script), without stopwords."""
-    return [t for t in _WORD.findall(text.lower()) if len(t) > 1 and t not in STOPWORDS]
+    """Lowercased word tokens of any script, without stopwords. Single digits stay: "Sev 1" is not "Sev 2"."""
+    return [t for t in _WORD.findall(text.lower()) if (len(t) > 1 or t.isnumeric()) and t not in STOPWORDS]
 
 
 def stem(token: str) -> str:

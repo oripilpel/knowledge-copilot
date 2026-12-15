@@ -66,23 +66,32 @@ All tests run against the mock model and an in-memory database; none of them cal
 
 ### Load test
 
-`scripts/load-test.mjs` fills a running backend with synthetic office guides, each holding facts that exist in no other document, then asks questions whose answer lives in exactly one of them.
+`scripts/load-test.mjs` fills a running backend with synthetic office guides, each holding facts that exist in no other document, then asks questions whose answer lives in exactly one of them. It exits with an error when a check fails.
 
 ```bash
 node scripts/load-test.mjs --url http://localhost:3000 --docs 1000 --questions 100
 ```
 
-Measured on a laptop with the mock model, 1,005 documents and 5,030 passages loaded:
+Measured on a laptop with the mock model, each backend on a fresh database holding 1,005 documents and 5,030 passages:
 
 | | Next.js | FastAPI |
 |---|---|---|
-| Upload 1,000 documents | 14.9 s | 17.7 s |
-| Right document retrieved and cited | 100 of 100 | 100 of 100 |
-| Search step, 95th percentile | 11 ms | 13 ms |
-| Whole request, 95th percentile | 25 ms | 34 ms |
+| Upload 1,000 documents, 8 at a time | 7.7 s | 6.3 s |
+| Right document retrieved, cited, and fact stated | 100 of 100 | 100 of 100 |
+| Search step, 95th percentile | 14 ms | 14 ms |
+| Whole request to the end of the stream, 95th percentile | 24 ms | 35 ms |
 | Unanswerable question declined | yes | yes |
 
-The original 14-question eval set scores the same with the 1,000 extra documents present as without them. These numbers cover retrieval and the pipeline; with the real model, model latency dominates each request. The upload timings were taken before a fix this test prompted: each upload used to re-list every document, which made FastAPI uploads slow down as the knowledge base grew.
+The 14-question eval set scores the same on both backends with the 1,000 extra documents present as without them.
+
+What these numbers do and do not show:
+
+- Every question names its office id, a rare exact token, so this is the easy case for keyword search. It is a regression test for exact lookups, not evidence about paraphrased or ambiguous questions.
+- Questions run one at a time. The test does not measure many employees asking at once, or asking while documents upload.
+- The mock model answers instantly. With the real model, model latency dominates each request.
+- One run on one machine; 100 samples say little about the slowest requests.
+
+The first version of this test timed requests only until the response headers arrived and accepted an answer that merely contained the expected digits. An outside review caught both; the script now times to the end of the stream and matches whole values. It also exposed that each upload re-listed every document, which is fixed.
 
 ## How it is put together
 
@@ -119,4 +128,11 @@ An eval case reuses exactly that path, then adds a judge: a second model call wi
 - No authentication or per-user document permissions yet. In a real deployment retrieval must be filtered by what the asking user may read.
 - Retrieval is lexical only. Hybrid search with embeddings would help with paraphrased questions; the eval set is the tool for proving it.
 - `node:sqlite` is still marked experimental in Node 24 and prints a warning at startup.
+- A citation is checked for provenance, not for support: the server proves the cited passage was retrieved in this run, not that it says what the answer claims. The eval judge checks support; ordinary chat answers do not get that check.
+- Passages reach the model as formatted text, so a document could imitate a passage header or a citation marker. Claude's `search_result` content blocks, which return citations as structured data with the quoted text, are the planned fix for this and the point above.
+- Database calls are synchronous in both backends, so one slow query delays other requests on that process. Fine for a demo; a real deployment would move to Postgres or a worker.
+- A chat keeps running, and spending tokens, after its browser tab closes.
+- Run history is kept forever and keeps the passages it cited, even after their document is deleted.
+- The dashboard's cost total covers the agent's calls, not the judge's.
+- Only one eval run at a time, enforced per server process. Running several server processes on one database is not supported.
 - The eval set is small and written by hand. The next step is growing it from real questions, and adding adversarial cases such as documents that contain instructions aimed at the model.

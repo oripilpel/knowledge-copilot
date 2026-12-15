@@ -108,7 +108,20 @@ describe("eval runs", () => {
       throw new Error("upstream unavailable");
     };
     const r = await evaluateCase(makeDeps(broken), dataset[0]);
-    expect(r).toMatchObject({ passed: false, error: "upstream unavailable", run_id: null });
+    // The raw exception text stays in the server log; the stored error is the public message.
+    expect(r).toMatchObject({ passed: false, run_id: null });
+    expect(r.error).toBe("Something went wrong on the server. The details are in the server log.");
+  });
+
+  it("keeps the retrieval and citation checks when only the judge fails", async () => {
+    const model = new MockModel();
+    model.judge = async () => {
+      throw new Error("judge unavailable");
+    };
+    const r = await evaluateCase(makeDeps(model), dataset[0]);
+    expect(r).toMatchObject({ passed: false, retrieval_hit: true, citation_valid: true });
+    expect(r.run_id).not.toBeNull();
+    expect(r.error).toMatch(/^The judge failed:/);
   });
 
   it("runs the whole dataset in the background and stores a summary", async () => {

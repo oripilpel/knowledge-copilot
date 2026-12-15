@@ -4,6 +4,7 @@ import pytest
 
 from app.documents import ValidationError, add_document
 from app.store import Store
+from app.text import build_fts_query
 
 from .helpers import make_deps
 
@@ -104,3 +105,37 @@ def test_finds_the_one_document_holding_a_fact_among_a_thousand_look_alikes() ->
     top = store.search("What is the visitor wifi password at Office 0427?")[0]
     assert top.doc_name == "office-0427.md"
     assert "code-2989" in top.text
+
+
+def test_keeps_single_digits_in_the_search_query() -> None:
+    assert build_fts_query("Sev 1 response") != build_fts_query("Sev 2 response")
+    assert build_fts_query("a b 7") == '"7"'
+
+
+def test_rejects_heading_only_documents_and_overlong_names_and_caps_headings() -> None:
+    store = Store(":memory:")
+    with pytest.raises(ValidationError, match="no text to search"):
+        add_document(store, "empty.md", "# Title\n\n## Section")
+    with pytest.raises(ValidationError, match="file name is longer"):
+        add_document(store, "n" * 300 + ".md", "text")
+    add_document(store, "long.md", "# " + "T" * 5000 + "\n\n## A\nBody one.\n\n## B\nBody two.")
+    assert all(len(c.heading) <= 250 for c in store.search("body"))
+
+
+def test_a_failed_commit_leaves_the_connection_usable() -> None:
+    store = Store(":memory:")
+    with pytest.raises(RuntimeError), store._transaction():
+        store._insert("INSERT INTO documents (name, char_count, created_at) VALUES ('x.md', 1, 'now')")
+        raise RuntimeError("boom")
+    assert not store._db.in_transaction
+    assert store.has_documents() is False
+    assert add_document(store, "ok.md", "Some text.").chunk_count == 1
+
+
+def test_knows_whether_an_eval_run_is_in_progress() -> None:
+    store = Store(":memory:")
+    assert store.has_running_eval_run() is False
+    run = store.create_eval_run(model="m", llm_mode="mock", judge="j", total=1)
+    assert store.has_running_eval_run() is True
+    store.finish_eval_run(run.id, "completed")
+    assert store.has_running_eval_run() is False

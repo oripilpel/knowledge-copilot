@@ -4,6 +4,8 @@ export interface Chunk {
 }
 
 export const MAX_CHUNK_CHARS = 900;
+// A heading is copied onto every passage beneath it, so an unbounded one would multiply the stored text.
+export const MAX_HEADING_CHARS = 120;
 
 /**
  * Split a markdown or plain-text document into passages.
@@ -23,7 +25,7 @@ export function chunkDocument(content: string, maxChars = MAX_CHUNK_CHARS): Chun
       continue;
     }
     sections.push(current);
-    const text = match[2].trim();
+    const text = match[2].trim().slice(0, MAX_HEADING_CHARS);
     if (match[1].length === 1) {
       title = text;
       current = { heading: text, lines: [] };

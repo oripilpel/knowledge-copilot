@@ -6,8 +6,9 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from .agent import AgentDeps, answer_question, format_passages
+from .errors import describe_error
 from .llm import JudgeInput
-from .schemas import EvalCase, EvalResult, EvalRun, Run
+from .schemas import EvalCase, EvalResult, EvalRun
 
 _DATASET = TypeAdapter(list[EvalCase])
 
@@ -33,9 +34,41 @@ async def evaluate_case(deps: AgentDeps, case: EvalCase) -> EvalResult:
         "expected_answer": case.expected_answer,
         "answerable": case.answerable,
     }
-    run: Run | None = None
+    failed = {"correctness": "incorrect", "grounded": False, "passed": False, "judge_reasoning": ""}
+
     try:
         run = await answer_question(deps, case.question)
+    except Exception as error:
+        # A case that errors is recorded as a failure, so one bad case cannot hide behind the others.
+        return EvalResult(
+            **base,
+            **failed,
+            answer="",
+            run_id=None,
+            abstained=False,
+            retrieval_hit=False if case.answerable else None,
+            cited_expected=False if case.answerable else None,
+            citation_valid=False,
+            latency_ms=0,
+            cost_usd=0,
+            error=describe_error(error)[1],
+        )
+
+    # Checked from the run itself, before the judge is called,
+    # so a judge outage cannot look like a retrieval regression.
+    cited_docs = {c.doc_name for c in run.citations}
+    measured = {
+        "answer": run.answer,
+        "run_id": run.id,
+        "abstained": run.abstained,
+        "retrieval_hit": all(s in run.retrieved_docs for s in case.expected_sources) if case.answerable else None,
+        "cited_expected": all(s in cited_docs for s in case.expected_sources) if case.answerable else None,
+        "citation_valid": not run.invalid_citations,
+        "latency_ms": run.latency_ms,
+        "cost_usd": run.cost_usd,
+    }
+
+    try:
         verdict = await deps.model.judge(
             JudgeInput(
                 question=case.question,
@@ -45,61 +78,33 @@ async def evaluate_case(deps: AgentDeps, case: EvalCase) -> EvalResult:
                 cited_passages=[format_passages([c]) for c in run.citations],
             )
         )
-
-        cited_docs = {c.doc_name for c in run.citations}
-        citation_valid = not run.invalid_citations
-        correct = verdict.correctness == "correct"
-        # retrieval_hit and cited_expected are diagnostics that explain a failure; the verdict rests on the answer.
-        complete = run.stop_reason == "end_turn"
-        if case.answerable:
-            retrieval_hit = all(s in run.retrieved_docs for s in case.expected_sources)
-            cited_expected = all(s in cited_docs for s in case.expected_sources)
-            passed = (
-                correct
-                and verdict.grounded
-                and citation_valid
-                and len(run.citations) > 0
-                and complete
-                and not run.abstained
-            )
-        else:
-            retrieval_hit = cited_expected = None
-            passed = run.abstained and correct and citation_valid and complete
-
-        return EvalResult(
-            **base,
-            answer=run.answer,
-            run_id=run.id,
-            correctness=verdict.correctness,
-            grounded=verdict.grounded,
-            abstained=run.abstained,
-            retrieval_hit=retrieval_hit,
-            cited_expected=cited_expected,
-            citation_valid=citation_valid,
-            passed=passed,
-            judge_reasoning=verdict.reasoning,
-            latency_ms=run.latency_ms,
-            cost_usd=run.cost_usd,
-            error=None,
-        )
     except Exception as error:
-        # A case that errors is recorded as a failure, so one bad case cannot hide behind the others.
-        return EvalResult(
-            **base,
-            answer=run.answer if run else "",
-            run_id=run.id if run else None,
-            correctness="incorrect",
-            grounded=False,
-            abstained=run.abstained if run else False,
-            retrieval_hit=False if case.answerable else None,
-            cited_expected=False if case.answerable else None,
-            citation_valid=False,
-            passed=False,
-            judge_reasoning="",
-            latency_ms=run.latency_ms if run else 0,
-            cost_usd=run.cost_usd if run else 0,
-            error=str(error),
+        return EvalResult(**base, **failed, **measured, error=f"The judge failed: {describe_error(error)[1]}")
+
+    # retrieval_hit and cited_expected are diagnostics that explain a failure; the verdict rests on the answer.
+    complete = run.stop_reason == "end_turn"
+    correct = verdict.correctness == "correct"
+    if case.answerable:
+        passed = (
+            correct
+            and verdict.grounded
+            and measured["citation_valid"]
+            and len(run.citations) > 0
+            and complete
+            and not run.abstained
         )
+    else:
+        passed = run.abstained and correct and measured["citation_valid"] and complete
+
+    return EvalResult(
+        **base,
+        **measured,
+        correctness=verdict.correctness,
+        grounded=verdict.grounded,
+        passed=passed,
+        judge_reasoning=verdict.reasoning,
+        error=None,
+    )
 
 
 def start_eval_run(deps: AgentDeps, cases: list[EvalCase], concurrency: int) -> tuple[EvalRun, asyncio.Task[None]]:
@@ -121,7 +126,7 @@ def start_eval_run(deps: AgentDeps, cases: list[EvalCase], concurrency: int) -> 
             await asyncio.gather(*(worker() for _ in range(max(1, concurrency))))
             store.finish_eval_run(run.id, "completed")
         except Exception as error:
-            store.finish_eval_run(run.id, "failed", str(error))
+            store.finish_eval_run(run.id, "failed", describe_error(error)[1])
 
     done = asyncio.create_task(drive())
     _background_runs.add(done)

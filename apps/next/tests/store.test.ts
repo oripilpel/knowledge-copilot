@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ValidationError, addDocument } from "@/server/documents";
+import { parseId } from "@/server/container";
 import { Store } from "@/server/store";
+import { buildFtsQuery } from "@/server/text";
 import { makeDeps } from "./helpers";
 
 describe("Store", () => {
@@ -97,5 +99,34 @@ describe("Store at scale", () => {
     const top = store.search("What is the visitor wifi password at Office 0427?")[0];
     expect(top.doc_name).toBe("office-0427.md");
     expect(top.text).toContain("code-2989");
+  });
+});
+
+describe("review hardening", () => {
+  it("tells Sev 1 from Sev 2 by keeping single digits in the search query", () => {
+    expect(buildFtsQuery("Sev 1 response")).not.toBe(buildFtsQuery("Sev 2 response"));
+    expect(buildFtsQuery("a b 7")).toBe('"7"');
+  });
+
+  it("rejects a document with headings but no text, an overlong name, and caps repeated headings", () => {
+    const store = new Store(":memory:");
+    expect(() => addDocument(store, "empty.md", "# Title\n\n## Section")).toThrow(/no text to search/);
+    expect(() => addDocument(store, `${"n".repeat(300)}.md`, "text")).toThrow(/file name is longer/);
+    addDocument(store, "long.md", `# ${"T".repeat(5000)}\n\n## A\nBody one.\n\n## B\nBody two.`);
+    expect(store.search("body").every((c) => c.heading.length <= 250)).toBe(true);
+  });
+
+  it("accepts only plain decimal path ids", () => {
+    expect(["7", "1.0", "1e0", "-1", "", "9".repeat(30)].map(parseId)).toEqual([7, null, null, null, null, null]);
+  });
+
+  it("knows whether an eval run is in progress", () => {
+    const store = new Store(":memory:");
+    expect(store.hasDocuments()).toBe(false);
+    expect(store.hasRunningEvalRun()).toBe(false);
+    const run = store.createEvalRun({ model: "m", llm_mode: "mock", judge: "j", total: 1 });
+    expect(store.hasRunningEvalRun()).toBe(true);
+    store.finishEvalRun(run.id, "completed");
+    expect(store.hasRunningEvalRun()).toBe(false);
   });
 });

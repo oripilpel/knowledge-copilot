@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
   eval_run_id INTEGER NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
   data TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS eval_results_run ON eval_results(eval_run_id, id);
 `;
 
 const CHUNK_COLUMNS = `c.id AS chunk_id, c.doc_id AS doc_id, d.name AS doc_name, c.heading AS heading, c.text AS text`;
@@ -226,6 +227,14 @@ export class Store {
   getEvalRun(id: number, withResults = true): EvalRun | undefined {
     const row = this.db.prepare(`SELECT * FROM eval_runs WHERE id = ?`).get(id) as unknown as EvalRunRow | undefined;
     return row ? this.toEvalRun(row, withResults) : undefined;
+  }
+
+  hasDocuments(): boolean {
+    return this.db.prepare(`SELECT 1 FROM documents LIMIT 1`).get() !== undefined;
+  }
+
+  hasRunningEvalRun(): boolean {
+    return this.db.prepare(`SELECT 1 FROM eval_runs WHERE status = 'running' LIMIT 1`).get() !== undefined;
   }
 
   listEvalRuns(limit = 20): EvalRun[] {

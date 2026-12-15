@@ -1,10 +1,10 @@
-import { getApp } from "@/server/container";
+import { getApp, parseId } from "@/server/container";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
-  const id = Number((await context.params).id);
-  const run = Number.isInteger(id) ? getApp().store.getRun(id) : undefined;
+  const id = parseId((await context.params).id);
+  const run = id === null ? undefined : getApp().store.getRun(id);
   return run ? Response.json(run) : Response.json({ error: "Run not found." }, { status: 404 });
 }

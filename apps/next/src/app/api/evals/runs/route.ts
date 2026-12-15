@@ -12,8 +12,12 @@ export function GET(): Response {
 export function POST(): Response {
   try {
     const app = getApp();
-    if (app.store.listDocuments().length === 0) {
+    if (!app.store.hasDocuments()) {
       return Response.json({ error: "The knowledge base is empty. Load the sample documents first." }, { status: 409 });
+    }
+    // One run at a time: each run makes dozens of model calls, so overlapping runs would multiply the spend.
+    if (app.store.hasRunningEvalRun()) {
+      return Response.json({ error: "An eval run is already in progress. Wait for it to finish." }, { status: 409 });
     }
     const { run } = startEvalRun(app, loadDataset(app.config.sharedDir), app.config.evalConcurrency);
     return Response.json(run, { status: 202 });

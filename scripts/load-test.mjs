@@ -92,6 +92,12 @@ async function request(path, init) {
   return response;
 }
 
+/** True when the answer states the fact as a whole value: "11" must not match inside "0411", "[c11]" or "110". */
+export function statesFact(answer, fact) {
+  const escaped = fact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}-])${escaped}(?![\\p{L}\\p{N}-])`, "u").test(answer);
+}
+
 const timed = async (work) => {
   const started = performance.now();
   const value = await work();
@@ -106,10 +112,16 @@ function stats(values) {
 }
 
 async function ask(question) {
-  const { value: response, ms } = await timed(() =>
-    request("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) }),
-  );
-  const lines = (await response.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  // Timed until the whole stream has been read: the response headers arrive long before the answer does.
+  const { value: body, ms } = await timed(async () => {
+    const response = await request("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    return response.text();
+  });
+  const lines = body.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const failure = lines.find((event) => event.type === "error");
   if (failure) throw new Error(failure.message);
   return { run: lines.find((event) => event.type === "done").run, ms };
@@ -129,7 +141,10 @@ async function main() {
       Array.from({ length: UPLOAD_CONCURRENCY }, async () => {
         for (let office = queue.shift(); office; office = queue.shift()) {
           const body = JSON.stringify({ name: office.name, content: officeDocument(office) });
-          const { ms } = await timed(() => request("/api/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body }));
+          const { ms } = await timed(async () => {
+            const response = await request("/api/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+            await response.arrayBuffer();
+          });
           uploadTimes.push(ms);
         }
       }),
@@ -153,6 +168,7 @@ async function main() {
     cases.push({ office, ...officeQuestions(office)[i % 4] });
   }
 
+  let allThree = 0;
   let retrieved = 0;
   let cited = 0;
   let answered = 0;
@@ -166,10 +182,11 @@ async function main() {
     for (const s of run.steps) if (s.name === "search_docs") searchTimes.push(s.duration_ms);
     const gotDoc = run.retrieved_docs.includes(testCase.office.name);
     const citedDoc = run.citations.some((c) => c.doc_name === testCase.office.name);
-    const gotAnswer = run.answer.includes(testCase.expect);
+    const gotAnswer = statesFact(run.answer, testCase.expect);
     retrieved += gotDoc ? 1 : 0;
     cited += citedDoc ? 1 : 0;
     answered += gotAnswer ? 1 : 0;
+    allThree += gotDoc && citedDoc && gotAnswer ? 1 : 0;
     invalid += run.invalid_citations.length;
     if (!(gotDoc && citedDoc && gotAnswer) && misses.length < 5) {
       misses.push(`  - "${testCase.question}" expected "${testCase.expect}" from ${testCase.office.name}; got: ${run.answer.slice(0, 140)}`);
@@ -182,14 +199,19 @@ async function main() {
   console.log(`  right document retrieved: ${share(retrieved)}`);
   console.log(`  right document cited:     ${share(cited)}`);
   console.log(`  answer contains the fact: ${share(answered)}`);
+  console.log(`  all three together:       ${share(allThree)}`);
   console.log(`  invalid citations:        ${invalid}`);
-  console.log(`  request time: mean ${req.mean} ms, median ${req.p50} ms, p95 ${req.p95} ms, max ${req.max} ms`);
+  console.log(`  note: every question names its office id, so this is an exact-identifier lookup, the easy case for keyword search.`);
+  console.log(`  request time (to the end of the stream): mean ${req.mean} ms, median ${req.p50} ms, p95 ${req.p95} ms, max ${req.max} ms`);
   console.log(`  search step:  mean ${search.mean} ms, p95 ${search.p95} ms, max ${search.max} ms`);
   if (misses.length) console.log(`  first misses:\n${misses.join("\n")}`);
 
   // 4. A question no document answers must still be declined.
   const absent = await ask("What is the helicopter landing fee at Office 0042?");
   console.log(`\nUnanswerable question declined: ${absent.run.abstained ? "yes" : "no"} ("${absent.run.answer.slice(0, 100)}")`);
+
+  // Fail the process when a check fails, so the script can gate a release.
+  if (allThree < cases.length || invalid > 0 || !absent.run.abstained) process.exitCode = 1;
 }
 
 if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}` || import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"))) {

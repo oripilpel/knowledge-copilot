@@ -1,9 +1,12 @@
 from pathlib import Path
 
+from .chunking import chunk_document
 from .schemas import DocumentInfo
 from .store import Store
 
 MAX_DOCUMENT_CHARS = 500_000
+MAX_NAME_CHARS = 200
+MAX_PASSAGES = 2_000
 ALLOWED_EXTENSIONS = (".md", ".txt")
 
 
@@ -18,10 +21,19 @@ def add_document(store: Store, name: object, content: object) -> DocumentInfo:
     clean_name = name.replace("\\", "/").split("/")[-1].strip()
     if not clean_name or not clean_name.lower().endswith(ALLOWED_EXTENSIONS):
         raise ValidationError("Only .md and .txt documents are supported.")
+    if len(clean_name) > MAX_NAME_CHARS:
+        raise ValidationError(f"The file name is longer than {MAX_NAME_CHARS} characters.")
     if not content.strip():
         raise ValidationError("The document is empty.")
     if len(content) > MAX_DOCUMENT_CHARS:
         raise ValidationError(f"The document is longer than {MAX_DOCUMENT_CHARS:,} characters.")
+    passages = len(chunk_document(content))
+    if passages == 0:
+        raise ValidationError("The document has headings but no text to search.")
+    if passages > MAX_PASSAGES:
+        raise ValidationError(
+            f"The document splits into more than {MAX_PASSAGES:,} passages. Split it into smaller files."
+        )
     return store.upsert_document(clean_name, content)
 
 

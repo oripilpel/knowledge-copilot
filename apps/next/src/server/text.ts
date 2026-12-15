@@ -6,10 +6,10 @@ const STOPWORDS = new Set(
   ).split(" "),
 );
 
-/** Lowercased word tokens (letters and digits of any script), without stopwords. */
+/** Lowercased word tokens (letters and digits of any script), without stopwords. Single digits stay: "Sev 1" is not "Sev 2". */
 export function contentTokens(text: string): string[] {
   const tokens = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return tokens.filter((t) => t.length > 1 && !STOPWORDS.has(t));
+  return tokens.filter((t) => (t.length > 1 || /^\p{N}$/u.test(t)) && !STOPWORDS.has(t));
 }
 
 /** Crude stem used only by the mock model and mock judge: enough to match "days" with "day". */

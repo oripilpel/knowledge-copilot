@@ -91,10 +91,11 @@ def _as_int(value: Any) -> int | None:
     """An integer the way JSON has them: 12 and 12.0 qualify; true, "12" and 12.5 do not."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
-        return value
     if isinstance(value, float) and value.is_integer():
-        return int(value)
+        value = int(value)
+    # Bounded like a JavaScript safe integer, so an absurd id is a tool error, not a database overflow.
+    if isinstance(value, int) and abs(value) <= 2**53 - 1:
+        return value
     return None
 
 
@@ -246,15 +247,17 @@ async def answer_question(
         answer = "I could not finish searching the knowledge base within the step limit, so I have no reliable answer."
 
     cited_ids = extract_citation_ids(answer)
+    citations = [retrieved[i] for i in cited_ids if i in retrieved]
     run = store.insert_run(
         Run(
             question=question,
             answer=answer,
-            citations=[retrieved[i] for i in cited_ids if i in retrieved],
+            citations=citations,
             invalid_citations=[i for i in cited_ids if i not in retrieved],
             retrieved_chunk_ids=list(retrieved),
             retrieved_docs=list(dict.fromkeys(c.doc_name for c in retrieved.values())),
-            abstained=abstained,
+            # The agent may report a gap and then find the answer after all; a cited answer is not a refusal.
+            abstained=abstained and not citations,
             steps=steps,
             usage=usage,
             cost_usd=cost_usd(model.model, usage),

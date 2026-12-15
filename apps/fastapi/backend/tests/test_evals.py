@@ -140,7 +140,9 @@ def test_records_a_failed_case_when_the_model_errors_without_aborting() -> None:
     broken = MockModel()
     broken.turn = failing_turn  # type: ignore[method-assign]
     r = asyncio.run(evaluate_case(make_deps(broken), DATASET[0]))
-    assert (r.passed, r.error, r.run_id) == (False, "upstream unavailable", None)
+    assert (r.passed, r.run_id) == (False, None)
+    # The raw exception text stays in the server log; the stored error is the public message.
+    assert r.error == "Something went wrong on the server. The details are in the server log."
 
 
 def test_runs_the_whole_dataset_in_the_background_and_stores_a_summary() -> None:
@@ -159,3 +161,15 @@ def test_runs_the_whole_dataset_in_the_background_and_stores_a_summary() -> None
         assert "results" not in deps.store.list_eval_runs()[0].model_dump(exclude_unset=True)
 
     asyncio.run(scenario())
+
+
+def test_keeps_the_retrieval_and_citation_checks_when_only_the_judge_fails() -> None:
+    async def failing_judge(_request: Any) -> Any:
+        raise RuntimeError("judge unavailable")
+
+    model = MockModel()
+    model.judge = failing_judge  # type: ignore[method-assign]
+    r = asyncio.run(evaluate_case(make_deps(model), DATASET[0]))
+    assert (r.passed, r.retrieval_hit, r.citation_valid) == (False, True, True)
+    assert r.run_id is not None
+    assert r.error is not None and r.error.startswith("The judge failed:")

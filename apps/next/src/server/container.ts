@@ -49,7 +49,14 @@ export function describeError(error: unknown): { status: number; message: string
       message: "No Claude credentials found. Set ANTHROPIC_API_KEY, or start the server with LLM_MODE=mock to run offline.",
     };
   }
-  return { status: 500, message: error instanceof Error ? error.message : "Unexpected server error." };
+  // Anything unrecognised may carry file paths or SQL, so the detail goes to the server log, not the client.
+  console.error("Unhandled server error:", error);
+  return { status: 500, message: "Something went wrong on the server. The details are in the server log." };
+}
+
+/** Path ids are plain decimal digits, the same rule as the FastAPI backend. */
+export function parseId(raw: string): number | null {
+  return /^[0-9]{1,15}$/.test(raw) ? Number(raw) : null;
 }
 
 export function jsonError(error: unknown): Response {

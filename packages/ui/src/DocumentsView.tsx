@@ -31,6 +31,8 @@ export function DocumentsView({ documents, onDocumentsChanged }: Props) {
       await onDocumentsChanged();
       setMessage({ kind: "ok", text });
     } catch (error) {
+      // Earlier files of a multi-file upload may already be stored, so the list is refreshed either way.
+      await onDocumentsChanged().catch(() => undefined);
       setMessage({ kind: "error", text: error instanceof RequestError ? error.message : "That did not work. Try again." });
     } finally {
       setBusy(false);

@@ -65,7 +65,7 @@ interface EvidenceProps {
 
 /** Everything behind one answer: the cited passages, the agent's steps, and what the run cost. */
 export function Evidence({ run, activeCitation, onCite }: EvidenceProps) {
-  const tokens = run.usage.input_tokens + run.usage.output_tokens + run.usage.cache_read_input_tokens;
+  const tokens = run.usage.input_tokens + run.usage.output_tokens + run.usage.cache_read_input_tokens + run.usage.cache_creation_input_tokens;
   return (
     <div className="evidence">
       <section>

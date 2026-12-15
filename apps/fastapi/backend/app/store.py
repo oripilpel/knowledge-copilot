@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
   eval_run_id INTEGER NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
   data TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS eval_results_run ON eval_results(eval_run_id, id);
 """
 
 CHUNK_COLUMNS = "c.id AS chunk_id, c.doc_id AS doc_id, d.name AS doc_name, c.heading AS heading, c.text AS text"
@@ -97,10 +98,12 @@ class Store:
             self._db.execute("BEGIN")
             try:
                 yield
+                self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                # Covers a failed COMMIT too, so the shared connection is never left inside a transaction.
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
 
     # ---- documents -------------------------------------------------------
 
@@ -237,6 +240,12 @@ class Store:
         with self._lock:
             row = self._one("SELECT * FROM eval_runs WHERE id = ?", (run_id,))
             return self._to_eval_run(row, with_results) if row else None
+
+    def has_documents(self) -> bool:
+        return self._one("SELECT 1 FROM documents LIMIT 1") is not None
+
+    def has_running_eval_run(self) -> bool:
+        return self._one("SELECT 1 FROM eval_runs WHERE status = 'running' LIMIT 1") is not None
 
     def list_eval_runs(self, limit: int = 20) -> list[EvalRun]:
         with self._lock:
