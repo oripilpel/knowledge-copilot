@@ -14,6 +14,7 @@ export interface Config {
   sharedDir: string;
   maxIterations: number;
   evalConcurrency: number;
+  maxConcurrentChats: number;
 }
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -35,5 +36,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sharedDir: env.COPILOT_SHARED_DIR || path.resolve(process.cwd(), "..", "..", "shared"),
     maxIterations: 8,
     evalConcurrency: 3,
+    // Each chat is a multi-step model run that costs money, so the number in flight is capped.
+    maxConcurrentChats: Math.max(1, Number(env.COPILOT_MAX_CONCURRENT_CHATS) || 64),
   };
 }

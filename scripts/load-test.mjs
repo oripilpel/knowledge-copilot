@@ -161,6 +161,7 @@ export function buildCases(offices, count) {
 
 function grade(testCase, { run, passages }) {
   // Declining may still cite a related passage ("ask the front desk [c12]"); what matters is that the gap was reported.
+  // This trusts the agent's own flag: an answer that reports a gap and then invents the fact would still pass here.
   if (testCase.kind === "absent") return { ok: run.abstained };
   const name = testCase.office.name;
   const retrieved = run.retrieved_docs.includes(name);
@@ -168,7 +169,7 @@ function grade(testCase, { run, passages }) {
   const answered = statesFact(run.answer, testCase.expect);
   // For paraphrases, also check the right section of the right document came back, not just any passage of it.
   const section = !testCase.section || passages.some((c) => c.doc_name === name && c.heading.includes(testCase.section));
-  return { ok: retrieved && cited && answered, retrieved, cited, answered, section };
+  return { ok: retrieved && cited && answered && section, retrieved, cited, answered, section };
 }
 
 /** Run every case with `users` requests in flight at once. */
@@ -259,7 +260,7 @@ async function main() {
 
   // 4. Concurrent users: same questions, more requests in flight
   console.log(`\nConcurrent users: ${cases.length} questions per level`);
-  console.log(`  users | per second | median ms | p95 ms | max ms | errors | answers that changed`);
+  console.log(`  users | per second | median ms | p95 ms | max ms | errors | verdicts that changed`);
   for (const users of USERS) {
     const wave = users === 1 ? solo : await runWave(cases, users);
     const t = stats(wave.results.filter((r) => !r.error).map((r) => r.ms));
@@ -294,11 +295,20 @@ async function main() {
   const evalRun = evalStart.ok ? await evalStart.json() : null;
   const [mixed, reupload] = await Promise.all([runWave(cases, mixedUsers), uploadAll(offices.slice(0, Math.min(500, DOCS)), UPLOAD_CONCURRENCY)]);
   if (evalRun) {
-    for (let i = 0; i < 300; i += 1) {
+    // Wait for the final score; a real model can need minutes. An unfinished run is reported as unfinished.
+    const deadline = Date.now() + 15 * 60_000;
+    for (;;) {
       const state = await (await request(`/api/evals/runs/${evalRun.id}`)).json();
-      evalNote = `${state.status}, ${state.summary.passed} of ${state.summary.completed} passed`;
-      if (state.status !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const score = `${state.summary.passed} of ${state.summary.completed} passed`;
+      if (state.status !== "running") {
+        evalNote = `${state.status}, ${score}`;
+        break;
+      }
+      if (Date.now() > deadline) {
+        evalNote = `still running after 15 minutes (${score} so far, of ${state.summary.total})`;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
     }
   } else evalNote = `refused with ${evalStart.status}`;
   polling = false;
@@ -307,7 +317,7 @@ async function main() {
   const mixedErrors = mixed.results.filter((r) => r.error).length;
   const mixedChanged = mixed.results.filter((r, i) => r.ok !== solo.results[i].ok).length;
   console.log(`\nMixed workload: ${mixedUsers} users asking while ${reupload.times.length} documents are replaced, the lists are polled and an eval runs`);
-  console.log(`  questions: ${(cases.length / mixed.seconds).toFixed(1)} per second, median ${mt.p50} ms, p95 ${mt.p95} ms, max ${mt.max} ms, errors ${mixedErrors}, answers that changed ${mixedChanged}`);
+  console.log(`  questions: ${(cases.length / mixed.seconds).toFixed(1)} per second, median ${mt.p50} ms, p95 ${mt.p95} ms, max ${mt.max} ms, errors ${mixedErrors}, verdicts that changed ${mixedChanged}`);
   console.log(`  uploads: ${reupload.times.length} in ${(reupload.ms / 1000).toFixed(1)} s, p95 ${stats(reupload.times).p95} ms`);
   console.log(`  list polls: ${polls} ok, ${pollErrors} failed; eval run: ${evalNote}`);
   const after = await (await request("/api/documents")).json();

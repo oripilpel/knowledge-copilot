@@ -4,6 +4,7 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import pydantic
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .agent import AgentDeps, answer_question
 from .config import BACKEND_NAME, Config, load_config
 from .documents import ValidationError, add_document, seed_sample_documents
-from .errors import describe_error
+from .errors import HttpError, describe_error
 from .evals import load_dataset, start_eval_run
 from .llm import ModelClient, create_model_client
 from .schemas import ApiError, ChatEvent, ChatRequest, DocumentInfo, EvalCase, EvalRun, Health, Run
@@ -41,9 +42,43 @@ def _parse_id(raw: str) -> int | None:
     return int(raw) if _INTEGER.fullmatch(raw) else None
 
 
+# A 500,000-character document can take up to about 2 MB as UTF-8 JSON; nothing legitimate is larger.
+MAX_BODY_BYTES = 3_000_000
+
+
+def _assert_same_origin(request: Request) -> None:
+    """
+    Refuse a state-changing request that a page on another site made from someone's browser.
+    Browsers attach Origin to such requests; command-line clients and same-origin pages pass.
+    With no sign-in yet this is the only thing standing between a hostile web page and the API.
+    """
+    origin = request.headers.get("origin")
+    if not origin or origin == WEB_ORIGIN:
+        return
+    hosts = (request.headers.get("host"), request.headers.get("x-forwarded-host"))
+    if urlsplit(origin).netloc not in hosts:
+        raise HttpError(403, "Cross-origin requests are not allowed.")
+
+
 async def _read_json(request: Request) -> Any:
+    """
+    Read a JSON body without trusting its size: the declared length is checked first, then the bytes are
+    counted as they arrive, so an oversized or lying request is cut off instead of being buffered whole.
+    """
+    # Requiring JSON also means a plain HTML form on another site cannot post here.
+    if "application/json" not in request.headers.get("content-type", "").lower():
+        raise HttpError(415, "Send the request body as application/json.")
+    too_large = HttpError(413, f"The request body is larger than {MAX_BODY_BYTES // 1_000_000} MB.")
+    declared = request.headers.get("content-length", "0")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        raise too_large
+    body = bytearray()
+    async for part in request.stream():
+        body += part
+        if len(body) > MAX_BODY_BYTES:
+            raise too_large
     try:
-        return await request.json()
+        return json.loads(body)
     except ValueError:
         raise ValidationError("The request body is not valid JSON.") from None
 
@@ -94,6 +129,10 @@ async def chat(request: Request) -> Response:
     except (ValidationError, pydantic.ValidationError):
         return _error(400, "Send a JSON body with a non-empty 'question'.")
     deps = _deps(request)
+    state = request.app.state
+    if state.active_chats >= state.config.max_concurrent_chats:
+        return _error(429, "The copilot is busy answering other questions. Try again in a moment.")
+    state.active_chats += 1
     # The agent reports progress through a sync callback; the queue hands those events to the response stream.
     events: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
 
@@ -103,6 +142,7 @@ async def chat(request: Request) -> Response:
         except Exception as error:
             events.put_nowait({"type": "error", "message": describe_error(error)[1]})
         finally:
+            state.active_chats -= 1
             events.put_nowait(None)
 
     task = asyncio.create_task(run())
@@ -182,6 +222,17 @@ def create_app(config: Config | None = None, model: ModelClient | None = None) -
 
     app = FastAPI(title="Knowledge Copilot API", lifespan=lifespan)
     app.state.config = config
+    app.state.active_chats = 0
+
+    @app.middleware("http")
+    async def refuse_cross_origin_writes(request: Request, call_next: Any) -> Any:
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            try:
+                _assert_same_origin(request)
+            except HttpError as error:
+                return _error(error.status, str(error))
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware, allow_origins=[WEB_ORIGIN], allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"]
     )
@@ -192,6 +243,7 @@ def create_app(config: Config | None = None, model: ModelClient | None = None) -
 
     # Registered separately so a bad upload is an ordinary 400, not logged as an unhandled server error.
     app.add_exception_handler(ValidationError, on_error)
+    app.add_exception_handler(HttpError, on_error)
     app.include_router(router)
     return app
 

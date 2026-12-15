@@ -49,6 +49,7 @@ describe("summarize", () => {
       retrieval_hit_rate: 0.5,
       citation_validity: 0.8,
       abstention_accuracy: 0.333,
+      judge_failures: 0,
       avg_latency_ms: 220,
       p95_latency_ms: 400,
       total_cost_usd: 0.04,
@@ -122,6 +123,50 @@ describe("eval runs", () => {
     expect(r).toMatchObject({ passed: false, retrieval_hit: true, citation_valid: true });
     expect(r.run_id).not.toBeNull();
     expect(r.error).toMatch(/^The judge failed:/);
+  });
+
+  it("marks a judge failure as ungraded and keeps it out of the quality rates", async () => {
+    const model = new MockModel();
+    model.judge = async () => {
+      throw new Error("judge unavailable");
+    };
+    const ungraded = await evaluateCase(makeDeps(model), dataset.find((c) => c.id === "hotel-cap-tel-aviv")!);
+    const graded = await evaluateCase(makeDeps(), dataset.find((c) => c.id === "hotel-cap-tel-aviv")!);
+    expect(ungraded.judge_failed).toBe(true);
+    expect(graded.judge_failed ?? false).toBe(false);
+    // One correct answer and one the judge never saw: the failure counts against the pass rate, not accuracy.
+    expect(summarize([graded, ungraded], 2)).toMatchObject({ passed: 1, pass_rate: 0.5, accuracy: 1, groundedness: 1, judge_failures: 1 });
+  });
+
+  it("passes a correct, cited answer that also reports a gap, as a real model does for a half-answerable question", async () => {
+    const model = new MockModel();
+    const scripted = model.turn.bind(model);
+    let calls = 0;
+    model.judge = async () => ({ correctness: "correct" as const, grounded: true, reasoning: "" });
+    model.turn = async (request) => {
+      calls += 1;
+      if (calls === 2) {
+        const call = { id: "gap_1", name: "report_not_found", input: { missing: "Whether approval alone is enough." } };
+        return {
+          content: [{ type: "tool_use" as const, ...call }],
+          toolCalls: [call],
+          text: "",
+          stopReason: "tool_use",
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        };
+      }
+      // The mock then answers from the search results, as if the gap report had not happened.
+      return scripted(calls === 3 ? { ...request, messages: request.messages.slice(0, -2) } : request);
+    };
+    const r = await evaluateCase(makeDeps(model), dataset.find((c) => c.id === "hotel-cap-tel-aviv")!);
+    expect(r).toMatchObject({ abstained: true, citation_valid: true, passed: true });
+  });
+
+  it("fails a refusal that the judge finds ungrounded, such as one that adds an invented contact", async () => {
+    const model = new MockModel();
+    model.judge = async () => ({ correctness: "correct" as const, grounded: false, reasoning: "" });
+    const r = await evaluateCase(makeDeps(model), dataset.find((c) => c.id === "unanswerable-stock")!);
+    expect(r).toMatchObject({ abstained: true, correctness: "correct", passed: false });
   });
 
   it("runs the whole dataset in the background and stores a summary", async () => {

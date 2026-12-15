@@ -163,7 +163,7 @@ def test_codex_adapter_drives_the_same_loop_from_json_replies() -> None:
                 "answer": "",
             }
         else:
-            found = re.search(r"\[c(\d+)\]", prompt.split("TOOL RESULT")[1])
+            found = re.search(r"\[c(\d+)\]", prompt.split('"from":"tool"')[1])
             assert found
             reply = {"tool_calls": [], "answer": f"Up to five days carry over [c{found.group(1)}]."}
         return json.dumps(reply), Usage(input_tokens=1, output_tokens=1)
@@ -175,7 +175,7 @@ def test_codex_adapter_drives_the_same_loop_from_json_replies() -> None:
     assert [s.name for s in run.steps] == ["search_docs"]
     assert len(run.citations) == 1 and run.invalid_citations == []
     assert (run.llm_mode, run.model, run.stop_reason) == ("codex", "codex:test-model", "end_turn")
-    assert "TOOL RESULT for call codex_1" in prompts[1]
+    assert '{"from":"tool","call":"codex_1","error":false,"result":' in prompts[1]
 
 
 def test_codex_adapter_turns_malformed_arguments_into_a_tool_error() -> None:

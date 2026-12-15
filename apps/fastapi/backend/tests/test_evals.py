@@ -2,7 +2,7 @@ import asyncio
 from typing import Any
 
 from app.evals import evaluate_case, load_dataset, start_eval_run
-from app.llm import JudgeInput, JudgeVerdict, MockModel, TurnRequest, TurnResult
+from app.llm import JudgeInput, JudgeVerdict, MockModel, ToolCall, TurnRequest, TurnResult
 from app.metrics import summarize
 from app.schemas import EvalCase, EvalResult
 
@@ -75,6 +75,7 @@ def test_computes_each_rate_over_the_cases_it_applies_to() -> None:
         "retrieval_hit_rate": 0.5,
         "citation_validity": 0.8,
         "abstention_accuracy": 0.333,
+        "judge_failures": 0,
         "avg_latency_ms": 220,
         "p95_latency_ms": 400,
         "total_cost_usd": 0.04,
@@ -173,3 +174,61 @@ def test_keeps_the_retrieval_and_citation_checks_when_only_the_judge_fails() -> 
     assert (r.passed, r.retrieval_hit, r.citation_valid) == (False, True, True)
     assert r.run_id is not None
     assert r.error is not None and r.error.startswith("The judge failed:")
+
+
+def test_marks_a_judge_failure_as_ungraded_and_keeps_it_out_of_the_quality_rates() -> None:
+    async def failing_judge(_request: Any) -> Any:
+        raise RuntimeError("judge unavailable")
+
+    model = MockModel()
+    model.judge = failing_judge  # type: ignore[method-assign]
+    ungraded = asyncio.run(evaluate_case(make_deps(model), case("hotel-cap-tel-aviv")))
+    graded = asyncio.run(evaluate_case(make_deps(), case("hotel-cap-tel-aviv")))
+    assert (ungraded.judge_failed, graded.judge_failed) == (True, False)
+    # One correct answer and one the judge never saw: the failure counts against the pass rate, not accuracy.
+    summary = summarize([graded, ungraded], 2)
+    assert (summary.passed, summary.pass_rate, summary.accuracy, summary.groundedness, summary.judge_failures) == (
+        1,
+        0.5,
+        1,
+        1,
+        1,
+    )
+
+
+def test_passes_a_correct_cited_answer_that_also_reports_a_gap() -> None:
+    """A real model does this for a half-answerable question: it answers what it can and records the rest."""
+
+    async def lenient_judge(_input: JudgeInput) -> JudgeVerdict:
+        return JudgeVerdict(correctness="correct", grounded=True, reasoning="")
+
+    model = MockModel()
+    scripted = model.turn
+    calls = 0
+
+    async def turn(request: TurnRequest) -> TurnResult:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            call = ToolCall(id="gap_1", name="report_not_found", input={"missing": "Whether approval is enough."})
+            content = [{"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}]
+            return TurnResult(content=content, tool_calls=[call], text="", stop_reason="tool_use")
+        if calls == 3:
+            # The mock then answers from the search results, as if the gap report had not happened.
+            request.messages = request.messages[:-2]
+        return await scripted(request)
+
+    model.turn = turn  # type: ignore[method-assign]
+    model.judge = lenient_judge  # type: ignore[method-assign]
+    r = asyncio.run(evaluate_case(make_deps(model), case("hotel-cap-tel-aviv")))
+    assert (r.abstained, r.citation_valid, r.passed) == (True, True, True)
+
+
+def test_fails_a_refusal_that_the_judge_finds_ungrounded() -> None:
+    async def strict_judge(_input: JudgeInput) -> JudgeVerdict:
+        return JudgeVerdict(correctness="correct", grounded=False, reasoning="")
+
+    model = MockModel()
+    model.judge = strict_judge  # type: ignore[method-assign]
+    r = asyncio.run(evaluate_case(make_deps(model), case("unanswerable-stock")))
+    assert (r.abstained, r.correctness, r.passed) == (True, "correct", False)

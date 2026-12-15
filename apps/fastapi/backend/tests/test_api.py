@@ -98,7 +98,10 @@ def test_uploads_lists_and_deletes_a_document(client: TestClient) -> None:
         ({"json": {"name": "empty.md", "content": "   "}}, "The document is empty."),
         ({"json": {"name": 5, "content": "x"}}, "Send a JSON body with string fields 'name' and 'content'."),
         ({"json": ["not", "an", "object"]}, "Send a JSON body with string fields 'name' and 'content'."),
-        ({"content": b"{not json"}, "The request body is not valid JSON."),
+        (
+            {"content": b"{not json", "headers": {"Content-Type": "application/json"}},
+            "The request body is not valid JSON.",
+        ),
     ],
 )
 def test_rejects_invalid_uploads_with_a_400(client: TestClient, request_kwargs: dict[str, Any], message: str) -> None:
@@ -157,8 +160,8 @@ def test_chat_turns_a_failure_during_the_run_into_a_final_error_line(tmp_path: P
         {"json": {"question": "Hi", "history": [{"role": "system", "content": "x"}]}},
         {"json": {"question": "Hi", "history": [{"role": "user", "content": "x"}] * 21}},
         {"json": {"question": "Hi", "history": None}},
-        {"json": None},
-        {"content": b"{not json"},
+        {"content": b"null", "headers": {"Content-Type": "application/json"}},
+        {"content": b"{not json", "headers": {"Content-Type": "application/json"}},
     ],
 )
 def test_chat_rejects_an_invalid_body_with_a_400(client: TestClient, request_kwargs: dict[str, Any]) -> None:
@@ -229,3 +232,30 @@ def test_path_ids_must_be_plain_decimal_digits(client: TestClient) -> None:
     for bad in ("1.0", "1e0", "-1", "9" * 30):
         assert client.delete(f"/api/documents/{bad}").status_code == 404
     assert client.delete(f"/api/documents/{doc['id']}").status_code == 204
+
+
+def test_refuses_bodies_that_are_not_json_or_too_large(client: TestClient) -> None:
+    form = client.post("/api/documents", content=b"name=a.md&content=x", headers={"Content-Type": "text/plain"})
+    assert form.status_code == 415
+    huge = client.post("/api/documents", json={"name": "big.md", "content": "x" * 3_100_000})
+    assert huge.status_code == 413
+    assert client.get("/api/documents").json() == []
+
+
+def test_refuses_state_changing_requests_from_another_site(client: TestClient) -> None:
+    hostile = {"Origin": "https://evil.example"}
+    assert client.post("/api/documents/seed", headers=hostile).status_code == 403
+    assert client.post("/api/evals/runs", headers=hostile).status_code == 403
+    assert client.delete("/api/documents/1", headers=hostile).status_code == 403
+    assert client.get("/api/documents", headers=hostile).status_code == 200
+    # The app's own pages, and the Vite dev server, are allowed.
+    assert client.post("/api/documents/seed", headers={"Origin": "http://testserver"}).status_code == 200
+    assert client.post("/api/documents/seed", headers={"Origin": "http://localhost:5173"}).status_code == 200
+
+
+def test_chat_is_refused_with_429_once_the_concurrency_cap_is_reached(client: TestClient) -> None:
+    client.app.state.active_chats = client.app.state.config.max_concurrent_chats  # type: ignore[attr-defined]
+    assert client.post("/api/chat", json={"question": QUESTION}).status_code == 429
+    client.app.state.active_chats = 0  # type: ignore[attr-defined]
+    assert chat_events(client, {"question": QUESTION})[-1]["type"] == "done"
+    assert client.app.state.active_chats == 0  # type: ignore[attr-defined]

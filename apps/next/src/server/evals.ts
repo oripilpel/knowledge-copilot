@@ -77,15 +77,16 @@ export async function evaluateCase(deps: AgentDeps, testCase: EvalCase): Promise
       citedPassages: run.citations.map((c) => formatPassages([c])),
     });
   } catch (error) {
-    return { ...base, ...failed, ...measured, error: `The judge failed: ${describeError(error).message}` };
+    return { ...base, ...failed, ...measured, judge_failed: true, error: `The judge failed: ${describeError(error).message}` };
   }
 
   // retrieval_hit and cited_expected are diagnostics that explain a failure; the verdict rests on the answer.
   const complete = run.stop_reason === "end_turn";
   const correct = verdict.correctness === "correct";
   const passed = testCase.answerable
-    ? correct && verdict.grounded && measured.citation_valid && run.citations.length > 0 && complete && !run.abstained
-    : run.abstained && correct && measured.citation_valid && complete;
+    ? // A correct answer may also report a gap (run.abstained) for a part the documents leave open; that is not a failure.
+      correct && verdict.grounded && measured.citation_valid && run.citations.length > 0 && complete
+    : run.abstained && correct && verdict.grounded && measured.citation_valid && complete;
 
   return {
     ...base,

@@ -82,9 +82,14 @@ The 14-question eval set, run once on each backend with `LLM_MODE=codex` (`gpt-6
 | Correct refusals (3 unanswerable questions) | 3 of 3 | 3 of 3 |
 | Average time per question | 28 s | 23 s |
 
-- Both backends failed the same question: asked who approves a 3,000 USD expense, the agent answered "a director" with the right citation, and the judge marked it partial for not quoting the 1,000 to 5,000 USD range in the expected answer. That is arguably an over-specified expected answer rather than a wrong one.
-- The second FastAPI failure was not an answer failure: the judge call timed out, and the case is counted as failed with its retrieval and citation checks intact.
-- Read these numbers with care. One run each, 14 questions, five short documents, and the same model grading its own answers. They show the pipeline works end to end with a real model; they are not a quality claim. The Claude path itself has still not been run.
+- Both backends failed the same question: asked who approves a 3,000 USD expense, the agent answered "a director" with the right citation, and the judge marked it partial for not quoting the 1,000 to 5,000 USD range in the expected answer. The rubric was the fault, not the answer.
+- The second FastAPI failure was not an answer failure: the judge call timed out.
+- An independent review (GPT-6.3, reading every stored answer against the source documents) found all 28 answers correct and grounded, with no false passes. It also found three faults in the scoring itself, all fixed since:
+  - The judge demanded every fact in the expected answer, even ones the question did not ask for. It now grades against what the question asks.
+  - A judge failure was recorded as a wrong, ungrounded answer. It is now marked "not graded", still fails the case, and stays out of the accuracy and groundedness rates.
+  - A correct answer that also reports a gap for a part the documents leave open (the model does this on the customer-data question) would have failed under a later change of mine. It passes again, and a refusal must now be grounded to pass.
+- A rerun on the fixed code (Next.js, same model): all 11 answerable questions passed, including the expense question. The 3 unanswerable ones were not graded, because the ChatGPT account reached its usage limit at that point. The FastAPI version was not rerun for the same reason.
+- Read these numbers with care. One run each, 14 questions, five short documents, and the same model grading its own answers. Every answerable question found its passage on the first search, so retrieval recovery is barely tested. They show the pipeline works end to end with a real model; they are not a quality claim. The Claude path itself has still not been run.
 
 **Harder questions and concurrent users on the real model.** The load test below, run in `codex` mode on the Next.js backend with 305 documents and 15 questions:
 
@@ -94,20 +99,22 @@ The 14-question eval set, run once on each backend with `LLM_MODE=codex` (`gpt-6
 | Paraphrased questions answered with the right citation | 6 of 6 |
 | Facts no document holds, reported as a gap | 3 of 3 |
 | Invalid citations, request errors | 0 |
-| Answers that changed with 5 users at once | 0 |
+| Pass/fail verdicts that changed with 5 users at once | 0 |
 | Median wait, 1 user / 5 users | 17 s / 21 s |
 | Median wait, 5 users while an eval also runs | 49 s (slowest 122 s) |
 
-- On two of the three absent-fact questions the model reported the gap and added a cited pointer ("ask the front desk at extension 2149"). That is good behaviour, and it corrected a rule of mine: a reported gap now counts as a refusal whether or not the answer also cites something.
+- On two of the three absent-fact questions the model reported the gap and added a cited pointer ("ask the front desk at extension 2149"). The script scored those two as misses under the rule it had then; read from the stored runs, all three reported the gap and invented nothing. A reported gap now counts whether or not the answer also cites something.
+- "Verdicts that changed" means pass or fail, not wording: 11 of the 15 answers were worded differently under load.
+- The eval that ran alongside finished at 12 of 14.
 - The waits are the Codex command line starting a process per model step, and they roughly triple when an eval competes for the same machine. They say nothing about Claude's latency.
-- 15 questions, one run.
+- 15 questions, one run, each naming its office, on 1,530 passages (below the size where search starts dropping common words).
 
 ### Load test
 
 `scripts/load-test.mjs` fills a running backend with synthetic office guides, each holding facts that exist in no other document, and then:
 
 1. asks three kinds of question, one user at a time: the document's own wording, a paraphrase that avoids its wording, and a fact no document holds (the right answer is to decline);
-2. repeats the same questions with more users in flight, and checks every answer is the same as it was alone;
+2. repeats the same questions with more users in flight, and checks every question gets the same pass/fail verdict as it did alone;
 3. runs a mixed workload: users asking while documents are replaced, the lists are polled and an eval runs.
 
 It exits with an error when a check fails.
@@ -125,7 +132,7 @@ Measured on a laptop with the mock model, each backend on a fresh database holdi
 | Questions per second, 1 to 50 users | 54 to 64 | 49 to 54 |
 | Median wait, 1 / 5 / 20 / 50 users | 13 / 82 / 335 / 706 ms | 14 / 91 / 374 / 521 ms |
 | 95th percentile wait at 50 users | 0.8 s | 3.2 s |
-| Errors, or answers that changed under load | 0 | 0 |
+| Errors, or questions whose pass/fail verdict changed under load | 0 | 0 |
 | Mixed workload, 20 users: median wait | 360 ms | 484 ms |
 | Mixed workload: documents lost or duplicated | 0 | 0 |
 
@@ -181,8 +188,12 @@ An eval case reuses exactly that path, then adds a judge: a second model call wi
 - A citation is checked for provenance, not for support: the server proves the cited passage was retrieved in this run, not that it says what the answer claims. The eval judge checks support; ordinary chat answers do not get that check.
 - Passages reach the model as formatted text, so a document could imitate a passage header or a citation marker. Claude's `search_result` content blocks, which return citations as structured data with the quoted text, are the planned fix for this and the point above.
 - Database calls are synchronous in both backends, so one slow query delays other requests on that process. Fine for a demo; a real deployment would move to Postgres or a worker.
-- A chat keeps running, and spending tokens, after its browser tab closes.
+- A chat keeps running, and spending tokens, after its browser tab closes. The number of chats in flight is capped (`COPILOT_MAX_CONCURRENT_CHATS`, default 64), but there is no per-user rate limit or spending budget.
+- Request bodies are limited to 3 MB, and requests that change data are refused when a browser sends them from another site. That check stands in for sign-in; it is not a replacement for it.
+- Uploading a document with an existing name replaces it without a warning or a version history, and there is no limit on the total number of documents.
+- In `codex` mode the model runs as a local command-line tool with the server's own permissions. A read-only sandbox flag and an empty working folder limit it, but that is the CLI's enforcement, not this app's.
 - Run history is kept forever and keeps the passages it cited, even after their document is deleted.
-- The dashboard's cost total covers the agent's calls, not the judge's.
+- The dashboard's cost total covers the agent's calls, not the judge's, and is labelled that way.
+- Fonts load from Google Fonts, so each visitor's browser contacts a third party.
 - Only one eval run at a time, enforced per server process. Running several server processes on one database is not supported.
 - The eval set is small and written by hand. The next step is growing it from real questions, and adding adversarial cases such as documents that contain instructions aimed at the model.

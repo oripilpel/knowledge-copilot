@@ -3,11 +3,14 @@ import type { AgentDeps } from "./agent";
 import { loadConfig, type Config } from "./config";
 import { ValidationError } from "./documents";
 import { CodexError, CodexModel } from "./codex";
+import { HttpError } from "./http";
 import { AnthropicModel, MockModel, type ModelClient } from "./llm";
 import { Store } from "./store";
 
 export interface App extends AgentDeps {
   config: Config;
+  /** Chats in flight, for the concurrency cap. */
+  activeChats: number;
 }
 
 export function createModelClient(config: Config): ModelClient {
@@ -26,6 +29,7 @@ export function getApp(): App {
       store: new Store(config.dbPath),
       model: createModelClient(config),
       maxIterations: config.maxIterations,
+      activeChats: 0,
     };
   }
   return globalRef.__copilotApp;
@@ -34,6 +38,7 @@ export function getApp(): App {
 /** Map an error to a message that is safe and useful to show in the UI. */
 export function describeError(error: unknown): { status: number; message: string } {
   if (error instanceof ValidationError) return { status: 400, message: error.message };
+  if (error instanceof HttpError) return { status: error.status, message: error.message };
   if (error instanceof CodexError) return { status: 502, message: error.message };
   if (error instanceof Anthropic.AuthenticationError) {
     return {
@@ -48,7 +53,9 @@ export function describeError(error: unknown): { status: number; message: string
     return { status: 502, message: "Could not reach the Claude API. Check the network connection." };
   }
   if (error instanceof Anthropic.APIError) {
-    return { status: 502, message: `Claude API error${error.status ? ` ${error.status}` : ""}: ${error.message}` };
+    // The provider's own message can echo parts of the request, so only the status goes to the client.
+    console.error("Claude API error:", error);
+    return { status: 502, message: `The Claude API returned an error${error.status ? ` (status ${error.status})` : ""}. The details are in the server log.` };
   }
   if (error instanceof Error && /api[_ ]?key|auth(entication)?[_ ]?token|credentials/i.test(error.message)) {
     return {

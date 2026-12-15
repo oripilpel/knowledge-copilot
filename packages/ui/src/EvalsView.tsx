@@ -195,9 +195,15 @@ function RunReport({ run, expanded, onExpand }: { run: EvalRun; expanded: string
           <dd>{duration(s.p95_latency_ms)}</dd>
         </div>
         <div>
-          <dt>Total cost</dt>
+          <dt>Agent cost (judge not counted)</dt>
           <dd>{money(s.total_cost_usd)}</dd>
         </div>
+        {s.judge_failures > 0 && (
+          <div>
+            <dt>Not graded (judge failed)</dt>
+            <dd>{s.judge_failures}</dd>
+          </div>
+        )}
       </dl>
 
       <table className="table cases">
@@ -276,8 +282,10 @@ function RunReport({ run, expanded, onExpand }: { run: EvalRun; expanded: string
 const yesNo = (value: boolean): string => (value ? "Yes" : "No");
 
 function answerLabel(r: EvalResult): string {
+  if (r.judge_failed) return "Not graded: the judge failed";
   if (r.error) return "Error";
   if (!r.answerable) return r.abstained ? "Declined, as expected" : "Answered, should have declined";
-  if (r.abstained) return "Declined, should have answered";
+  // An answer can be correct and still report a gap for a part the documents leave open.
+  if (r.abstained && r.correctness !== "correct") return "Declined, should have answered";
   return r.correctness === "correct" ? "Correct" : r.correctness === "partial" ? "Partly correct" : "Incorrect";
 }

@@ -157,7 +157,7 @@ describe("Codex model adapter", () => {
     ];
     const model = new CodexModel(config, async (prompt) => {
       prompts.push(prompt);
-      const id = /\[c(\d+)\]/.exec(prompt.split("TOOL RESULT")[1] ?? "")?.[1];
+      const id = /\[c(\d+)\]/.exec(prompt.split('"from":"tool"')[1] ?? "")?.[1];
       const reply = replies[prompts.length - 1] ?? { tool_calls: [], answer: `Up to five days carry over [c${id}].` };
       return { text: JSON.stringify(reply), usage };
     });
@@ -166,8 +166,8 @@ describe("Codex model adapter", () => {
     expect(run.citations).toHaveLength(1);
     expect(run.invalid_citations).toEqual([]);
     expect(run).toMatchObject({ llm_mode: "codex", model: "codex:test-model", stop_reason: "end_turn" });
-    expect(prompts[1]).toContain("TOOL RESULT for call codex_1");
-    expect(renderConversation({ system: "s", tools: [], messages: [{ role: "user", content: "hi" }] })).toContain("EMPLOYEE: hi");
+    expect(prompts[1]).toContain('{"from":"tool","call":"codex_1","error":false,"result":');
+    expect(renderConversation({ system: "s", tools: [], messages: [{ role: "user", content: "hi" }] })).toContain('{"from":"employee","text":"hi"}');
   });
 
   it("turns malformed tool arguments into a tool error the model can recover from", async () => {

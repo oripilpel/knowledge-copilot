@@ -120,8 +120,9 @@ export function AskView({ documents, onDocumentsChanged }: Props) {
             ) : (
               <>
                 <p>
-                  Every answer is drawn from the documents and shows the passages it rests on. When the documents do
-                  not cover a question, the copilot says so.
+                  Every answer cites passages the copilot retrieved from the documents, shown beside it so you can check
+                  them. A citation shows where the answer came from; it does not prove the passage says so. When the
+                  documents do not cover a question, the copilot says so.
                 </p>
                 <ul className="examples">
                   {EXAMPLES.map((example) => (
@@ -142,7 +143,11 @@ export function AskView({ documents, onDocumentsChanged }: Props) {
             <h3 className="question">{turn.question}</h3>
             {turn.run ? (
               <>
-                {turn.run.abstained && <p className="tag">Not in the knowledge base</p>}
+                {turn.run.abstained && (
+                  <p className="tag">
+                    {turn.run.citations.length === 0 ? "Not in the knowledge base" : "Partly not in the knowledge base"}
+                  </p>
+                )}
                 <AnswerText
                   run={turn.run}
                   activeCitation={turn.id === selected ? activeCitation : null}

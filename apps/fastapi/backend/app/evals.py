@@ -79,22 +79,18 @@ async def evaluate_case(deps: AgentDeps, case: EvalCase) -> EvalResult:
             )
         )
     except Exception as error:
-        return EvalResult(**base, **failed, **measured, error=f"The judge failed: {describe_error(error)[1]}")
+        return EvalResult(
+            **base, **failed, **measured, judge_failed=True, error=f"The judge failed: {describe_error(error)[1]}"
+        )
 
     # retrieval_hit and cited_expected are diagnostics that explain a failure; the verdict rests on the answer.
     complete = run.stop_reason == "end_turn"
     correct = verdict.correctness == "correct"
     if case.answerable:
-        passed = (
-            correct
-            and verdict.grounded
-            and measured["citation_valid"]
-            and len(run.citations) > 0
-            and complete
-            and not run.abstained
-        )
+        # A correct answer may also report a gap (run.abstained) for a part the documents leave open; not a failure.
+        passed = correct and verdict.grounded and measured["citation_valid"] and len(run.citations) > 0 and complete
     else:
-        passed = run.abstained and correct and measured["citation_valid"] and complete
+        passed = run.abstained and correct and verdict.grounded and measured["citation_valid"] and complete
 
     return EvalResult(
         **base,

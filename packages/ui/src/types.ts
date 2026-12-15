@@ -117,6 +117,8 @@ export interface EvalResult {
   latency_ms: number;
   cost_usd: number;
   error: string | null;
+  /** True when the agent answered but the judge could not grade it. Such a case fails, but is left out of the quality rates. */
+  judge_failed?: boolean;
 }
 
 export interface EvalSummary {
@@ -129,6 +131,8 @@ export interface EvalSummary {
   retrieval_hit_rate: number;
   citation_validity: number;
   abstention_accuracy: number;
+  /** Cases the judge could not grade; they are not counted in accuracy, groundedness or refusals. */
+  judge_failures: number;
   avg_latency_ms: number;
   p95_latency_ms: number;
   total_cost_usd: number;

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { ChatEvent } from "@copilot/ui/types";
 import { answerQuestion } from "@/server/agent";
-import { describeError, getApp } from "@/server/container";
+import { describeError, getApp, jsonError } from "@/server/container";
+import { HttpError, readJson } from "@/server/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,11 +17,23 @@ const Body = z.object({
 
 /** Streams the agent's progress as newline-delimited JSON (one ChatEvent per line). */
 export async function POST(request: Request): Promise<Response> {
-  const parsed = Body.safeParse(await request.json().catch(() => null));
+  let body: unknown;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    // Invalid JSON gets the same hint as a missing question; size, type and origin problems keep their own status.
+    if (!(error instanceof HttpError) || error.status !== 400) return jsonError(error);
+    body = null;
+  }
+  const parsed = Body.safeParse(body);
   if (!parsed.success) {
     return Response.json({ error: "Send a JSON body with a non-empty 'question'." }, { status: 400 });
   }
   const app = getApp();
+  if (app.activeChats >= app.config.maxConcurrentChats) {
+    return Response.json({ error: "The copilot is busy answering other questions. Try again in a moment." }, { status: 429 });
+  }
+  app.activeChats += 1;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -39,6 +52,7 @@ export async function POST(request: Request): Promise<Response> {
       } catch (error) {
         send({ type: "error", message: describeError(error).message });
       } finally {
+        app.activeChats -= 1;
         if (open) controller.close();
       }
     },

@@ -118,6 +118,9 @@ class EvalResult(BaseModel):
     latency_ms: int
     cost_usd: float
     error: str | None
+    # True when the agent answered but the judge could not grade it.
+    # Such a case fails, but is left out of the quality rates.
+    judge_failed: bool = False
 
 
 class EvalSummary(BaseModel):
@@ -130,6 +133,8 @@ class EvalSummary(BaseModel):
     retrieval_hit_rate: float
     citation_validity: float
     abstention_accuracy: float
+    # Cases the judge could not grade; they are not counted in accuracy, groundedness or refusals.
+    judge_failures: int = 0
     avg_latency_ms: int
     p95_latency_ms: int
     total_cost_usd: float

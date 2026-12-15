@@ -1,5 +1,6 @@
 import { getApp, jsonError } from "@/server/container";
 import { loadDataset, startEvalRun } from "@/server/evals";
+import { assertSameOrigin } from "@/server/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,8 +10,9 @@ export function GET(): Response {
 }
 
 /** Starts an eval run in the background and returns it at once; the UI polls for progress. */
-export function POST(): Response {
+export function POST(request: Request): Response {
   try {
+    assertSameOrigin(request);
     const app = getApp();
     if (!app.store.hasDocuments()) {
       return Response.json({ error: "The knowledge base is empty. Load the sample documents first." }, { status: 409 });

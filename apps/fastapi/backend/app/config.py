@@ -27,6 +27,8 @@ class Config:
     eval_concurrency: int = 3
     codex_model: str = "gpt-6.2-sol"
     codex_effort: str = "low"
+    # Each chat is a multi-step model run that costs money, so the number in flight is capped.
+    max_concurrent_chats: int = 64
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:
@@ -39,6 +41,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         llm_mode=mode if (mode := env.get("LLM_MODE")) in ("mock", "codex") else "anthropic",  # type: ignore[arg-type]
         codex_model=env.get("COPILOT_CODEX_MODEL") or "gpt-6.2-sol",
         codex_effort=env.get("COPILOT_CODEX_EFFORT") or "low",
+        max_concurrent_chats=max(1, int(raw)) if (raw := env.get("COPILOT_MAX_CONCURRENT_CHATS", "")).isdigit() else 64,
         model=model,
         judge_model=env.get("COPILOT_JUDGE_MODEL") or model,
         effort=effort,
