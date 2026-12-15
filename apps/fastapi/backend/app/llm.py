@@ -78,7 +78,31 @@ class ModelClient(Protocol):
 
 
 def create_model_client(config: Config) -> ModelClient:
-    return MockModel() if config.llm_mode == "mock" else AnthropicModel(config)
+    if config.llm_mode == "mock":
+        return MockModel()
+    if config.llm_mode == "codex":
+        from .codex import CodexModel  # imported here because codex.py builds on this module
+
+        return CodexModel(config)
+    return AnthropicModel(config)
+
+
+def judge_prompt(input: JudgeInput) -> str:
+    """The judge's view of one case, as the user message of the grading request."""
+    passages = (
+        "\n".join(f'<passage index="{i}">\n{p}\n</passage>' for i, p in enumerate(input.cited_passages, start=1))
+        if input.cited_passages
+        else "(the answer cites no passages)"
+    )
+    return "\n".join(
+        [
+            f"<question>{input.question}</question>",
+            f"<answerable_from_knowledge_base>{'yes' if input.answerable else 'no'}</answerable_from_knowledge_base>",
+            f"<expected_answer>{input.expected_answer}</expected_answer>",
+            f"<assistant_answer>{input.answer}</assistant_answer>",
+            f"<cited_passages>\n{passages}\n</cited_passages>",
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -159,21 +183,7 @@ class AnthropicModel:
         )
 
     async def judge(self, input: JudgeInput) -> JudgeVerdict:
-        passages = (
-            "\n".join(f'<passage index="{i}">\n{p}\n</passage>' for i, p in enumerate(input.cited_passages, start=1))
-            if input.cited_passages
-            else "(the answer cites no passages)"
-        )
-        prompt = "\n".join(
-            [
-                f"<question>{input.question}</question>",
-                f"<answerable_from_knowledge_base>{'yes' if input.answerable else 'no'}"
-                "</answerable_from_knowledge_base>",
-                f"<expected_answer>{input.expected_answer}</expected_answer>",
-                f"<assistant_answer>{input.answer}</assistant_answer>",
-                f"<cited_passages>\n{passages}\n</cited_passages>",
-            ]
-        )
+        prompt = judge_prompt(input)
         response = await self.client.messages.parse(
             model=self._config.judge_model,
             max_tokens=4000,

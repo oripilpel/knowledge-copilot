@@ -15,6 +15,9 @@ def describe_error(error: BaseException) -> tuple[int, str]:
     """Map an error to a status and a message that is safe and useful to show in the UI."""
     if isinstance(error, ValidationError):
         return 400, str(error)
+    # Checked by name: codex.py imports the model module, which this module must not depend on.
+    if type(error).__name__ == "CodexError":
+        return 502, str(error)
     if isinstance(error, anthropic.AuthenticationError):
         return 502, f"Claude rejected the credentials. {_OFFLINE_HINT}"
     if isinstance(error, anthropic.RateLimitError):

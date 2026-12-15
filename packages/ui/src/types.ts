@@ -4,7 +4,7 @@
  * Field names are snake_case on the wire in both implementations.
  */
 
-export type LlmMode = "anthropic" | "mock";
+export type LlmMode = "anthropic" | "mock" | "codex";
 
 export interface Health {
   status: "ok";

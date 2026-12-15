@@ -25,6 +25,8 @@ class Config:
     shared_dir: str
     max_iterations: int = 8
     eval_concurrency: int = 3
+    codex_model: str = "gpt-6.2-sol"
+    codex_effort: str = "low"
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:
@@ -33,7 +35,10 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     effort = next((e for e in EFFORTS if e == env.get("COPILOT_EFFORT")), "medium")
     return Config(
         # "mock" runs a scripted stand-in model so the app, tests and evals work with no credentials.
-        llm_mode="mock" if env.get("LLM_MODE") == "mock" else "anthropic",
+        # "codex" answers through the Codex command-line tool and a ChatGPT sign-in; see codex.py.
+        llm_mode=mode if (mode := env.get("LLM_MODE")) in ("mock", "codex") else "anthropic",  # type: ignore[arg-type]
+        codex_model=env.get("COPILOT_CODEX_MODEL") or "gpt-6.2-sol",
+        codex_effort=env.get("COPILOT_CODEX_EFFORT") or "low",
         model=model,
         judge_model=env.get("COPILOT_JUDGE_MODEL") or model,
         effort=effort,

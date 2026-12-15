@@ -9,11 +9,13 @@ from typing import Any
 import pytest
 
 from app.agent import answer_question
+from app.codex import CodexModel, create_codex_runner
+from app.config import Config
 from app.llm import JudgeInput, JudgeVerdict, ToolCall, TurnRequest, TurnResult
 from app.pricing import cost_usd
 from app.schemas import ChatEvent, ChatMessage, Usage
 
-from .helpers import make_deps
+from .helpers import SHARED_DIR, make_deps
 
 USAGE = Usage(input_tokens=100, output_tokens=20)
 
@@ -148,3 +150,52 @@ def test_adds_up_token_usage_across_turns_and_prices_it() -> None:
     assert run.usage.output_tokens == 40
     assert run.cost_usd == cost_usd("claude-opus-5-5", run.usage)
     assert run.cost_usd == pytest.approx((200 * 4 + 40 * 20) / 1e6, abs=1e-9)
+
+
+def test_codex_adapter_drives_the_same_loop_from_json_replies() -> None:
+    prompts: list[str] = []
+
+    async def runner(prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            reply = {
+                "tool_calls": [{"name": "search_docs", "arguments_json": '{"query":"PTO carry over"}'}],
+                "answer": "",
+            }
+        else:
+            found = re.search(r"\[c(\d+)\]", prompt.split("TOOL RESULT")[1])
+            assert found
+            reply = {"tool_calls": [], "answer": f"Up to five days carry over [c{found.group(1)}]."}
+        return json.dumps(reply), Usage(input_tokens=1, output_tokens=1)
+
+    config = Config("codex", "m", "m", "medium", ":memory:", SHARED_DIR, codex_model="test-model")
+    run = asyncio.run(
+        answer_question(make_deps(CodexModel(config, runner)), "How many unused PTO days can I carry over?")
+    )
+    assert [s.name for s in run.steps] == ["search_docs"]
+    assert len(run.citations) == 1 and run.invalid_citations == []
+    assert (run.llm_mode, run.model, run.stop_reason) == ("codex", "codex:test-model", "end_turn")
+    assert "TOOL RESULT for call codex_1" in prompts[1]
+
+
+def test_codex_adapter_turns_malformed_arguments_into_a_tool_error() -> None:
+    turns = 0
+
+    async def runner(_prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            return json.dumps(
+                {"tool_calls": [{"name": "search_docs", "arguments_json": "not json"}], "answer": ""}
+            ), Usage()
+        return json.dumps({"tool_calls": [], "answer": "I could not find that."}), Usage()
+
+    config = Config("codex", "m", "m", "medium", ":memory:", SHARED_DIR)
+    run = asyncio.run(answer_question(make_deps(CodexModel(config, runner)), "Anything?"))
+    assert run.steps[0].is_error is True
+    assert run.answer == "I could not find that."
+
+
+def test_codex_runner_refuses_names_that_are_not_plain_identifiers() -> None:
+    with pytest.raises(ValueError, match="Invalid Codex model"):
+        create_codex_runner("gpt & calc", "low")

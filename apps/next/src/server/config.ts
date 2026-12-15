@@ -8,6 +8,8 @@ export interface Config {
   model: string;
   judgeModel: string;
   effort: "low" | "medium" | "high" | "xhigh" | "max";
+  codexModel: string;
+  codexEffort: string;
   dbPath: string;
   sharedDir: string;
   maxIterations: number;
@@ -21,7 +23,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const effort = EFFORTS.find((e) => e === env.COPILOT_EFFORT) ?? "medium";
   return {
     // "mock" runs a scripted stand-in model so the app, tests and evals work with no credentials.
-    llmMode: env.LLM_MODE === "mock" ? "mock" : "anthropic",
+    // "codex" answers through the Codex command-line tool and a ChatGPT sign-in; see server/codex.ts.
+    llmMode: env.LLM_MODE === "mock" ? "mock" : env.LLM_MODE === "codex" ? "codex" : "anthropic",
+    codexModel: env.COPILOT_CODEX_MODEL || "gpt-6.2-sol",
+    codexEffort: env.COPILOT_CODEX_EFFORT || "low",
     model,
     judgeModel: env.COPILOT_JUDGE_MODEL || model,
     effort,

@@ -52,6 +52,12 @@ npm run dev:fastapi-web                           # http://localhost:5173, proxi
 
 Configuration (both versions): `LLM_MODE`, `COPILOT_MODEL` (default `claude-opus-5-5`), `COPILOT_JUDGE_MODEL`, `COPILOT_EFFORT` (default `medium`), `COPILOT_DB`.
 
+**A third model option: ChatGPT through the Codex command line**
+
+`LLM_MODE=codex` answers through the [Codex CLI](https://developers.openai.com/codex/cli) signed in with a ChatGPT account (`COPILOT_CODEX_MODEL`, default `gpt-6.2-sol`; `COPILOT_CODEX_EFFORT`, default `low`). It was added to run the agent and the evals against a real model on a machine with no Claude credentials, and it shows the model seam doing its job: the agent loop, citation checks and evals are unchanged.
+
+It is a test harness, not a production path. The CLI offers no function calling to callers, so tool use is emulated with a JSON reply protocol, every model step starts a new process (about 8 seconds), answers arrive all at once instead of streaming, and document passages are sent to OpenAI. Cost is shown as 0 because usage is billed to the ChatGPT subscription.
+
 ## Checks
 
 ```bash
@@ -63,6 +69,22 @@ cd apps/fastapi/backend && uv run pytest -q && uv run ruff check .
 ```
 
 All tests run against the mock model and an in-memory database; none of them call the Claude API.
+
+### First real-model results
+
+The 14-question eval set, run once on each backend with `LLM_MODE=codex` (`gpt-6.2-sol`, low effort) as both the agent and the judge:
+
+| | Next.js | FastAPI |
+|---|---|---|
+| Questions passed | 13 of 14 | 12 of 14 |
+| Source found | 100% | 100% |
+| Valid citations | 100% | 100% |
+| Correct refusals (3 unanswerable questions) | 3 of 3 | 3 of 3 |
+| Average time per question | 28 s | 23 s |
+
+- Both backends failed the same question: asked who approves a 3,000 USD expense, the agent answered "a director" with the right citation, and the judge marked it partial for not quoting the 1,000 to 5,000 USD range in the expected answer. That is arguably an over-specified expected answer rather than a wrong one.
+- The second FastAPI failure was not an answer failure: the judge call timed out, and the case is counted as failed with its retrieval and citation checks intact.
+- Read these numbers with care. One run each, 14 questions, five short documents, and the same model grading its own answers. They show the pipeline works end to end with a real model; they are not a quality claim. The Claude path itself has still not been run.
 
 ### Load test
 

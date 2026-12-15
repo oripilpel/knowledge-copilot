@@ -59,21 +59,31 @@ export interface ModelClient {
   judge(input: JudgeInput): Promise<JudgeVerdict>;
 }
 
-export function createModelClient(config: Config): ModelClient {
-  return config.llmMode === "mock" ? new MockModel() : new AnthropicModel(config);
+/** The judge's view of one case, as the user message of the grading request. */
+export function judgePrompt(input: JudgeInput): string {
+  const passages = input.citedPassages.length
+    ? input.citedPassages.map((p, i) => `<passage index="${i + 1}">\n${p}\n</passage>`).join("\n")
+    : "(the answer cites no passages)";
+  return [
+    `<question>${input.question}</question>`,
+    `<answerable_from_knowledge_base>${input.answerable ? "yes" : "no"}</answerable_from_knowledge_base>`,
+    `<expected_answer>${input.expectedAnswer}</expected_answer>`,
+    `<assistant_answer>${input.answer}</assistant_answer>`,
+    `<cited_passages>\n${passages}\n</cited_passages>`,
+  ].join("\n");
 }
 
 // ---------------------------------------------------------------------------
 // Claude
 // ---------------------------------------------------------------------------
 
-const VerdictSchema = z.object({
+export const VerdictSchema = z.object({
   reasoning: z.string().describe("Two or three sentences explaining the grade."),
   correctness: z.enum(["correct", "partial", "incorrect"]),
   grounded: z.boolean(),
 });
 
-const JUDGE_SYSTEM = `You grade answers produced by a company knowledge assistant. Your grades feed a quality dashboard that engineers use to decide whether a change is safe to ship, so grade strictly and only from the material in the request.
+export const JUDGE_SYSTEM = `You grade answers produced by a company knowledge assistant. Your grades feed a quality dashboard that engineers use to decide whether a change is safe to ship, so grade strictly and only from the material in the request.
 
 Correctness compares the assistant's answer with the expected answer:
 - "correct": it states every fact in the expected answer and nothing that contradicts it. Different wording and extra supported detail are fine.
@@ -133,26 +143,12 @@ export class AnthropicModel implements ModelClient {
   }
 
   async judge(input: JudgeInput): Promise<JudgeVerdict> {
-    const passages = input.citedPassages.length
-      ? input.citedPassages.map((p, i) => `<passage index="${i + 1}">\n${p}\n</passage>`).join("\n")
-      : "(the answer cites no passages)";
     const response = await this.client.messages.parse({
       model: this.config.judgeModel,
       max_tokens: 4000,
       output_config: { effort: "low", format: zodOutputFormat(VerdictSchema) },
       system: JUDGE_SYSTEM,
-      messages: [
-        {
-          role: "user",
-          content: [
-            `<question>${input.question}</question>`,
-            `<answerable_from_knowledge_base>${input.answerable ? "yes" : "no"}</answerable_from_knowledge_base>`,
-            `<expected_answer>${input.expectedAnswer}</expected_answer>`,
-            `<assistant_answer>${input.answer}</assistant_answer>`,
-            `<cited_passages>\n${passages}\n</cited_passages>`,
-          ].join("\n"),
-        },
-      ],
+      messages: [{ role: "user", content: judgePrompt(input) }],
     });
     if (response.stop_reason === "refusal" || !response.parsed_output) {
       throw new Error(`The judge returned no verdict (stop reason: ${response.stop_reason}).`);

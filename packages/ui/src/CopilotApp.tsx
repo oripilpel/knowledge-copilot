@@ -75,6 +75,12 @@ export function CopilotApp() {
         )}
       </header>
 
+      {health?.llm_mode === "codex" && (
+        <p className="notice" role="status">
+          Answering through the Codex command line with a ChatGPT sign-in, not Claude. Tool use is emulated and each step
+          starts a new process, so answers take longer and arrive all at once.
+        </p>
+      )}
       {health?.llm_mode === "mock" && (
         <p className="notice" role="status">
           Running with the offline mock model. Answers are picked by keyword overlap, not written by Claude. Set

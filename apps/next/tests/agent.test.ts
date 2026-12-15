@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent } from "@copilot/ui/types";
 import { answerQuestion } from "@/server/agent";
+import { CodexModel, createCodexRunner, renderConversation } from "@/server/codex";
+import { loadConfig } from "@/server/config";
 import type { JudgeVerdict, ModelClient, TurnRequest, TurnResult } from "@/server/llm";
 import { costUsd } from "@/server/pricing";
 import { makeDeps } from "./helpers";
@@ -141,5 +143,49 @@ describe("answerQuestion", () => {
     expect(run.usage.output_tokens).toBe(40);
     expect(run.cost_usd).toBe(costUsd("claude-opus-5-5", run.usage));
     expect(run.cost_usd).toBeCloseTo((200 * 4 + 40 * 20) / 1e6, 9);
+  });
+});
+
+describe("Codex model adapter", () => {
+  const config = { ...loadConfig({ ...process.env, LLM_MODE: "codex" }), codexModel: "test-model" };
+
+  it("drives the same agent loop from JSON replies: search, then a cited answer", async () => {
+    const prompts: string[] = [];
+    const replies = [
+      { tool_calls: [{ name: "search_docs", arguments_json: '{"query":"PTO carry over"}' }], answer: "" },
+      null, // filled in once the passage id is known
+    ];
+    const model = new CodexModel(config, async (prompt) => {
+      prompts.push(prompt);
+      const id = /\[c(\d+)\]/.exec(prompt.split("TOOL RESULT")[1] ?? "")?.[1];
+      const reply = replies[prompts.length - 1] ?? { tool_calls: [], answer: `Up to five days carry over [c${id}].` };
+      return { text: JSON.stringify(reply), usage };
+    });
+    const run = await answerQuestion(makeDeps(model), "How many unused PTO days can I carry over?");
+    expect(run.steps.map((s) => s.name)).toEqual(["search_docs"]);
+    expect(run.citations).toHaveLength(1);
+    expect(run.invalid_citations).toEqual([]);
+    expect(run).toMatchObject({ llm_mode: "codex", model: "codex:test-model", stop_reason: "end_turn" });
+    expect(prompts[1]).toContain("TOOL RESULT for call codex_1");
+    expect(renderConversation({ system: "s", tools: [], messages: [{ role: "user", content: "hi" }] })).toContain("EMPLOYEE: hi");
+  });
+
+  it("turns malformed tool arguments into a tool error the model can recover from", async () => {
+    let turn = 0;
+    const model = new CodexModel(config, async () => {
+      turn += 1;
+      const reply =
+        turn === 1
+          ? { tool_calls: [{ name: "search_docs", arguments_json: "not json" }], answer: "" }
+          : { tool_calls: [], answer: "I could not find that." };
+      return { text: JSON.stringify(reply), usage };
+    });
+    const run = await answerQuestion(makeDeps(model), "Anything?");
+    expect(run.steps[0].is_error).toBe(true);
+    expect(run.answer).toBe("I could not find that.");
+  });
+
+  it("refuses model names that are not plain identifiers", () => {
+    expect(() => createCodexRunner("gpt & calc", "low")).toThrow(/Invalid Codex model/);
   });
 });
