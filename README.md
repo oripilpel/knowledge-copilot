@@ -86,34 +86,62 @@ The 14-question eval set, run once on each backend with `LLM_MODE=codex` (`gpt-6
 - The second FastAPI failure was not an answer failure: the judge call timed out, and the case is counted as failed with its retrieval and citation checks intact.
 - Read these numbers with care. One run each, 14 questions, five short documents, and the same model grading its own answers. They show the pipeline works end to end with a real model; they are not a quality claim. The Claude path itself has still not been run.
 
+**Harder questions and concurrent users on the real model.** The load test below, run in `codex` mode on the Next.js backend with 305 documents and 15 questions:
+
+| | Result |
+|---|---|
+| Exact-wording questions answered with the right citation | 6 of 6 |
+| Paraphrased questions answered with the right citation | 6 of 6 |
+| Facts no document holds, reported as a gap | 3 of 3 |
+| Invalid citations, request errors | 0 |
+| Answers that changed with 5 users at once | 0 |
+| Median wait, 1 user / 5 users | 17 s / 21 s |
+| Median wait, 5 users while an eval also runs | 49 s (slowest 122 s) |
+
+- On two of the three absent-fact questions the model reported the gap and added a cited pointer ("ask the front desk at extension 2149"). That is good behaviour, and it corrected a rule of mine: a reported gap now counts as a refusal whether or not the answer also cites something.
+- The waits are the Codex command line starting a process per model step, and they roughly triple when an eval competes for the same machine. They say nothing about Claude's latency.
+- 15 questions, one run.
+
 ### Load test
 
-`scripts/load-test.mjs` fills a running backend with synthetic office guides, each holding facts that exist in no other document, then asks questions whose answer lives in exactly one of them. It exits with an error when a check fails.
+`scripts/load-test.mjs` fills a running backend with synthetic office guides, each holding facts that exist in no other document, and then:
+
+1. asks three kinds of question, one user at a time: the document's own wording, a paraphrase that avoids its wording, and a fact no document holds (the right answer is to decline);
+2. repeats the same questions with more users in flight, and checks every answer is the same as it was alone;
+3. runs a mixed workload: users asking while documents are replaced, the lists are polled and an eval runs.
+
+It exits with an error when a check fails.
 
 ```bash
-node scripts/load-test.mjs --url http://localhost:3000 --docs 1000 --questions 100
+node scripts/load-test.mjs --url http://localhost:3000 --docs 5000 --questions 200 --users 1,5,20,50
 ```
 
-Measured on a laptop with the mock model, each backend on a fresh database holding 1,005 documents and 5,030 passages:
+Measured on a laptop with the mock model, each backend on a fresh database holding 5,005 documents and 25,030 passages:
 
 | | Next.js | FastAPI |
 |---|---|---|
-| Upload 1,000 documents, 8 at a time | 7.7 s | 6.3 s |
-| Right document retrieved, cited, and fact stated | 100 of 100 | 100 of 100 |
-| Search step, 95th percentile | 14 ms | 14 ms |
-| Whole request to the end of the stream, 95th percentile | 24 ms | 35 ms |
-| Unanswerable question declined | yes | yes |
+| Upload 5,000 documents, 8 at a time | 40 s | 26 s |
+| Right document and right section retrieved (160 questions, exact and paraphrased) | 160 of 160 | 160 of 160 |
+| Questions per second, 1 to 50 users | 54 to 64 | 49 to 54 |
+| Median wait, 1 / 5 / 20 / 50 users | 13 / 82 / 335 / 706 ms | 14 / 91 / 374 / 521 ms |
+| 95th percentile wait at 50 users | 0.8 s | 3.2 s |
+| Errors, or answers that changed under load | 0 | 0 |
+| Mixed workload, 20 users: median wait | 360 ms | 484 ms |
+| Mixed workload: documents lost or duplicated | 0 | 0 |
 
-The 14-question eval set scores the same on both backends with the 1,000 extra documents present as without them.
+What the test found:
 
-What these numbers do and do not show:
+- **Throughput is flat as users are added, so the wait grows with the queue.** Both backends run every database call on one thread. That is the real ceiling of this design, and the reason a production version would use Postgres and a connection pool.
+- **FastAPI is less fair under load.** Its median at 50 users is fine, but the slowest requests wait about four times longer than on Next.js, because synchronous database calls stall its event loop.
+- **Common words were the bottleneck.** The first run managed only 16 questions per second: a word like "office", present in every passage, made the ranking score all 25,030 passages. On a large knowledge base, search now drops words found in more than a fifth of all passages when rarer words remain. Throughput rose about 3.5 times and retrieval results did not change.
+- Earlier versions of this script timed requests only until the response headers arrived and accepted an answer that merely contained the expected digits; an outside review caught both. It also exposed that each upload re-listed every document. All three are fixed.
 
-- Every question names its office id, a rare exact token, so this is the easy case for keyword search. It is a regression test for exact lookups, not evidence about paraphrased or ambiguous questions.
-- Questions run one at a time. The test does not measure many employees asking at once, or asking while documents upload.
-- The mock model answers instantly. With the real model, model latency dominates each request.
-- One run on one machine; 100 samples say little about the slowest requests.
+What these numbers do not show:
 
-The first version of this test timed requests only until the response headers arrived and accepted an answer that merely contained the expected digits. An outside review caught both; the script now times to the end of the stream and matches whole values. It also exposed that each upload re-listed every document, which is fixed.
+- The mock model answers instantly and only by copying a sentence, so it gets paraphrased and absent-fact questions wrong by design (0 of 80 and 10 of 40). Those two rows measure the mock, not the system; the real-model run below is the meaningful check.
+- Every question names its office id, a rare exact token, which is the easy case for keyword search. Retrieval without such an anchor is not tested here.
+- With a real model, model latency (seconds) dominates, and the limit becomes the provider's rate limit long before this one.
+- One run on one machine.
 
 ## How it is put together
 

@@ -238,8 +238,9 @@ export async function answerQuestion(deps: AgentDeps, question: string, options:
     invalid_citations: citedIds.filter((id) => !retrieved.has(id)),
     retrieved_chunk_ids: [...retrieved.keys()],
     retrieved_docs: [...new Set([...retrieved.values()].map((c) => c.doc_name))],
-    // The agent may report a gap and then find the answer after all; a cited answer is not a refusal.
-    abstained: abstained && citations.length === 0,
+    // True when the agent recorded a gap with report_not_found. A real model often adds a cited pointer
+    // ("ask the front desk [c12]") to such an answer, so citations do not cancel it; the UI words the two cases apart.
+    abstained,
     steps,
     usage,
     cost_usd: costUsd(model.model, usage),

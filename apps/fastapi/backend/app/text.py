@@ -29,8 +29,16 @@ def build_fts_query(text: str, max_terms: int = 16) -> str:
     Turn free text into a safe FTS5 query: quoted terms joined with OR.
     Quoting keeps user or model text from being parsed as FTS5 syntax.
     """
-    unique = list(dict.fromkeys(content_tokens(text)))[:max_terms]
-    return " OR ".join(f'"{t}"' for t in unique)
+    return to_fts_query(query_terms(text, max_terms))
+
+
+def query_terms(text: str, max_terms: int = 16) -> list[str]:
+    """The distinct search terms of a question, capped."""
+    return list(dict.fromkeys(content_tokens(text)))[:max_terms]
+
+
+def to_fts_query(terms: list[str]) -> str:
+    return " OR ".join(f'"{t}"' for t in terms)
 
 
 def extract_citation_ids(answer: str) -> list[int]:

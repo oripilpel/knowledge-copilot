@@ -130,3 +130,18 @@ describe("review hardening", () => {
     expect(store.hasRunningEvalRun()).toBe(false);
   });
 });
+
+describe("search on a large knowledge base", () => {
+  it("still ranks the right passage first after dropping words nearly every passage contains", () => {
+    const store = new Store(":memory:");
+    for (let i = 1; i <= 2500; i += 1) {
+      const id = String(i).padStart(4, "0");
+      addDocument(store, `office-${id}.md`, `# Office ${id} Guide\n\n## Network\nThe visitor wifi password at Office ${id} is code-${i * 7}.`);
+    }
+    // "office", "visitor", "wifi" and "password" are in all 2,500 passages; only the id tells them apart.
+    const hits = store.search("What is the visitor wifi password at Office 2311?");
+    expect(hits[0].doc_name).toBe("office-2311.md");
+    // A question made only of common words must still return something rather than an empty query.
+    expect(store.search("visitor wifi password office").length).toBeGreaterThan(0);
+  });
+});

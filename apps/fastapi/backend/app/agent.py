@@ -256,8 +256,9 @@ async def answer_question(
             invalid_citations=[i for i in cited_ids if i not in retrieved],
             retrieved_chunk_ids=list(retrieved),
             retrieved_docs=list(dict.fromkeys(c.doc_name for c in retrieved.values())),
-            # The agent may report a gap and then find the answer after all; a cited answer is not a refusal.
-            abstained=abstained and not citations,
+            # True when the agent recorded a gap with report_not_found. A real model often adds a cited pointer
+            # ("ask the front desk [c12]") to such an answer, so citations do not cancel it; the UI words them apart.
+            abstained=abstained,
             steps=steps,
             usage=usage,
             cost_usd=cost_usd(model.model, usage),

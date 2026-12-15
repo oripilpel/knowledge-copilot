@@ -22,8 +22,16 @@ export function stem(token: string): string {
  * Quoting keeps user or model text from being parsed as FTS5 syntax.
  */
 export function buildFtsQuery(text: string, maxTerms = 16): string {
-  const unique = [...new Set(contentTokens(text))].slice(0, maxTerms);
-  return unique.map((t) => `"${t}"`).join(" OR ");
+  return toFtsQuery(queryTerms(text, maxTerms));
+}
+
+/** The distinct search terms of a question, capped. */
+export function queryTerms(text: string, maxTerms = 16): string[] {
+  return [...new Set(contentTokens(text))].slice(0, maxTerms);
+}
+
+export function toFtsQuery(terms: string[]): string {
+  return terms.map((t) => `"${t}"`).join(" OR ");
 }
 
 const CITATION = /\[c(\d+)\]/g;

@@ -3,7 +3,7 @@
  * Load test: fill a running backend with synthetic documents, then check that
  * answers still come from the right document and how long things take.
  *
- *   node scripts/load-test.mjs --url http://localhost:3000 --docs 1000 --questions 100
+ *   node scripts/load-test.mjs --url http://localhost:3000 --docs 5000 --questions 200 --users 1,5,20,50
  *
  * Each document is an office guide with facts that exist nowhere else, so every
  * question has exactly one correct source among all the look-alike documents.
@@ -124,94 +124,198 @@ async function ask(question) {
   const lines = body.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const failure = lines.find((event) => event.type === "error");
   if (failure) throw new Error(failure.message);
-  return { run: lines.find((event) => event.type === "done").run, ms };
+  const passages = lines.filter((e) => e.type === "tool_result").flatMap((e) => e.chunks ?? []);
+  return { run: lines.find((event) => event.type === "done").run, passages, ms };
 }
 
-async function main() {
-  const health = await (await request("/api/health")).json();
-  console.log(`Backend: ${health.backend}, model: ${health.model} (${health.llm_mode})`);
+/**
+ * Three kinds of question per office:
+ * - exact: the document's own wording, the easy case for keyword search;
+ * - paraphrase: the same fact asked in words the document does not use;
+ * - absent: a fact no document holds, about an office that exists. The right behaviour is to decline.
+ */
+export function buildCases(offices, count) {
+  const step = Math.max(1, Math.floor(offices.length / count));
+  const paraphrases = (o) => [
+    { question: `How do guests get online at ${o.label}?`, expect: o.wifi, section: "Network" },
+    { question: `Where can I leave my car at ${o.label}, and how much room is there?`, expect: String(o.parking), section: "Parking" },
+    { question: `I need silence to concentrate at ${o.label}. Where should I sit?`, expect: `Floor ${o.quietFloor}`, section: "Desks" },
+    { question: `Which company brings the food on the weekly meal day at ${o.label}?`, expect: o.caterer, section: "Food" },
+  ];
+  const absent = (o) => [
+    `What time does the gym at ${o.label} open?`,
+    `Who is the fire warden for ${o.label}?`,
+    `What is the helicopter landing fee at ${o.label}?`,
+    `Does ${o.label} have a nap room?`,
+  ];
+  const cases = [];
+  for (let i = 0; i < count; i += 1) {
+    const office = offices[(i * step) % offices.length];
+    const kind = ["exact", "exact", "paraphrase", "paraphrase", "absent"][i % 5];
+    if (kind === "exact") cases.push({ kind, office, ...officeQuestions(office)[i % 4] });
+    else if (kind === "paraphrase") cases.push({ kind, office, ...paraphrases(office)[i % 4] });
+    else cases.push({ kind, office, question: absent(office)[i % 4] });
+  }
+  return cases;
+}
 
-  const offices = Array.from({ length: DOCS }, (_, i) => makeOffice(i + 1));
+function grade(testCase, { run, passages }) {
+  // Declining may still cite a related passage ("ask the front desk [c12]"); what matters is that the gap was reported.
+  if (testCase.kind === "absent") return { ok: run.abstained };
+  const name = testCase.office.name;
+  const retrieved = run.retrieved_docs.includes(name);
+  const cited = run.citations.some((c) => c.doc_name === name);
+  const answered = statesFact(run.answer, testCase.expect);
+  // For paraphrases, also check the right section of the right document came back, not just any passage of it.
+  const section = !testCase.section || passages.some((c) => c.doc_name === name && c.heading.includes(testCase.section));
+  return { ok: retrieved && cited && answered, retrieved, cited, answered, section };
+}
 
-  // 1. Upload
+/** Run every case with `users` requests in flight at once. */
+async function runWave(cases, users) {
+  const queue = cases.map((testCase, index) => ({ testCase, index }));
+  const results = new Array(cases.length);
+  const started = performance.now();
+  await Promise.all(
+    Array.from({ length: users }, async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        try {
+          const outcome = await ask(next.testCase.question);
+          results[next.index] = {
+            ...grade(next.testCase, outcome),
+            ms: outcome.ms,
+            invalid: outcome.run.invalid_citations.length,
+            answer: outcome.run.answer,
+          };
+        } catch (error) {
+          results[next.index] = { ok: false, error: error.message, ms: 0, invalid: 0 };
+        }
+      }
+    }),
+  );
+  return { results, seconds: (performance.now() - started) / 1000 };
+}
+
+async function uploadAll(offices, concurrency) {
   const queue = [...offices];
-  const uploadTimes = [];
-  const upload = await timed(() =>
+  const times = [];
+  const total = await timed(() =>
     Promise.all(
-      Array.from({ length: UPLOAD_CONCURRENCY }, async () => {
+      Array.from({ length: concurrency }, async () => {
         for (let office = queue.shift(); office; office = queue.shift()) {
           const body = JSON.stringify({ name: office.name, content: officeDocument(office) });
           const { ms } = await timed(async () => {
             const response = await request("/api/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body });
             await response.arrayBuffer();
           });
-          uploadTimes.push(ms);
+          times.push(ms);
         }
       }),
     ),
   );
-  const firstHundred = stats(uploadTimes.slice(0, 100));
-  const lastHundred = stats(uploadTimes.slice(-100));
-  console.log(`\nUpload: ${DOCS} documents in ${(upload.ms / 1000).toFixed(1)} s (${Math.round(DOCS / (upload.ms / 1000))} per second)`);
-  console.log(`  per document, first 100: mean ${firstHundred.mean} ms; last 100: mean ${lastHundred.mean} ms`);
+  return { times, ms: total.ms };
+}
+
+const pct = (n, of) => `${n} of ${of} (${of ? Math.round((n / of) * 100) : 0}%)`;
+
+async function main() {
+  const health = await (await request("/api/health")).json();
+  console.log(`Backend: ${health.backend}, model: ${health.model} (${health.llm_mode})`);
+  const USERS = String(args.users ?? "1,5,20,50").split(",").map(Number).filter((n) => n > 0);
+  let failed = false;
+
+  // 1. Upload
+  const offices = Array.from({ length: DOCS }, (_, i) => makeOffice(i + 1));
+  const upload = await uploadAll(offices, UPLOAD_CONCURRENCY);
+  console.log(`\nUpload: ${DOCS} documents in ${(upload.ms / 1000).toFixed(1)} s (${Math.round(DOCS / (upload.ms / 1000))} per second, ${UPLOAD_CONCURRENCY} at a time)`);
+  console.log(`  per document, first 100: mean ${stats(upload.times.slice(0, 100)).mean} ms; last 100: mean ${stats(upload.times.slice(-100)).mean} ms`);
 
   // 2. Listing
   const listing = await timed(async () => (await request("/api/documents")).json());
   const passages = listing.value.reduce((sum, doc) => sum + doc.chunk_count, 0);
   console.log(`\nList: ${listing.value.length} documents, ${passages} passages, in ${Math.round(listing.ms)} ms`);
 
-  // 3. Questions, spread evenly over the documents
-  const step = Math.max(1, Math.floor(DOCS / QUESTIONS));
-  const cases = [];
-  for (let i = 0; i < QUESTIONS; i += 1) {
-    const office = offices[(i * step) % DOCS];
-    cases.push({ office, ...officeQuestions(office)[i % 4] });
-  }
-
-  let allThree = 0;
-  let retrieved = 0;
-  let cited = 0;
-  let answered = 0;
-  let invalid = 0;
-  const requestTimes = [];
-  const searchTimes = [];
-  const misses = [];
-  for (const testCase of cases) {
-    const { run, ms } = await ask(testCase.question);
-    requestTimes.push(ms);
-    for (const s of run.steps) if (s.name === "search_docs") searchTimes.push(s.duration_ms);
-    const gotDoc = run.retrieved_docs.includes(testCase.office.name);
-    const citedDoc = run.citations.some((c) => c.doc_name === testCase.office.name);
-    const gotAnswer = statesFact(run.answer, testCase.expect);
-    retrieved += gotDoc ? 1 : 0;
-    cited += citedDoc ? 1 : 0;
-    answered += gotAnswer ? 1 : 0;
-    allThree += gotDoc && citedDoc && gotAnswer ? 1 : 0;
-    invalid += run.invalid_citations.length;
-    if (!(gotDoc && citedDoc && gotAnswer) && misses.length < 5) {
-      misses.push(`  - "${testCase.question}" expected "${testCase.expect}" from ${testCase.office.name}; got: ${run.answer.slice(0, 140)}`);
+  // 3. Answer quality by kind of question, one user
+  const cases = buildCases(offices, QUESTIONS);
+  const solo = await runWave(cases, 1);
+  console.log(`\nAnswer quality: ${cases.length} questions, one user`);
+  for (const kind of ["exact", "paraphrase", "absent"]) {
+    const rows = solo.results.filter((_, i) => cases[i].kind === kind);
+    if (kind === "absent") {
+      console.log(`  absent fact, correctly declined:      ${pct(rows.filter((r) => r.ok).length, rows.length)}`);
+      continue;
     }
+    const label = kind === "exact" ? "exact wording" : "paraphrase   ";
+    console.log(`  ${label}: right document retrieved ${pct(rows.filter((r) => r.retrieved).length, rows.length)}, right section ${pct(rows.filter((r) => r.section).length, rows.length)}, cited ${pct(rows.filter((r) => r.cited).length, rows.length)}, fact stated ${pct(rows.filter((r) => r.answered).length, rows.length)}`);
   }
-  const share = (n) => `${n} of ${cases.length} (${Math.round((n / cases.length) * 100)}%)`;
-  const req = stats(requestTimes);
-  const search = stats(searchTimes);
-  console.log(`\nQuestions: ${cases.length}`);
-  console.log(`  right document retrieved: ${share(retrieved)}`);
-  console.log(`  right document cited:     ${share(cited)}`);
-  console.log(`  answer contains the fact: ${share(answered)}`);
-  console.log(`  all three together:       ${share(allThree)}`);
-  console.log(`  invalid citations:        ${invalid}`);
-  console.log(`  note: every question names its office id, so this is an exact-identifier lookup, the easy case for keyword search.`);
-  console.log(`  request time (to the end of the stream): mean ${req.mean} ms, median ${req.p50} ms, p95 ${req.p95} ms, max ${req.max} ms`);
-  console.log(`  search step:  mean ${search.mean} ms, p95 ${search.p95} ms, max ${search.max} ms`);
-  if (misses.length) console.log(`  first misses:\n${misses.join("\n")}`);
+  const invalid = solo.results.reduce((sum, r) => sum + r.invalid, 0);
+  console.log(`  invalid citations: ${invalid}; request errors: ${solo.results.filter((r) => r.error).length}`);
+  const misses = solo.results.map((r, i) => ({ r, c: cases[i] })).filter(({ r }) => !r.ok && !r.error).slice(0, 5);
+  for (const { r, c } of misses) {
+    console.log(`  miss (${c.kind}): "${c.question}"${c.expect ? ` expected "${c.expect}"` : " expected a refusal"}; got: ${String(r.answer).slice(0, 160).replace(/\s+/g, " ")}`);
+  }
+  const exact = solo.results.filter((_, i) => cases[i].kind === "exact");
+  if (exact.some((r) => !r.ok) || invalid > 0) failed = true;
 
-  // 4. A question no document answers must still be declined.
-  const absent = await ask("What is the helicopter landing fee at Office 0042?");
-  console.log(`\nUnanswerable question declined: ${absent.run.abstained ? "yes" : "no"} ("${absent.run.answer.slice(0, 100)}")`);
+  // 4. Concurrent users: same questions, more requests in flight
+  console.log(`\nConcurrent users: ${cases.length} questions per level`);
+  console.log(`  users | per second | median ms | p95 ms | max ms | errors | answers that changed`);
+  for (const users of USERS) {
+    const wave = users === 1 ? solo : await runWave(cases, users);
+    const t = stats(wave.results.filter((r) => !r.error).map((r) => r.ms));
+    const errors = wave.results.filter((r) => r.error).length;
+    // The same question must get the same verdict under load as it did alone.
+    const changed = wave.results.filter((r, i) => r.ok !== solo.results[i].ok).length;
+    console.log(`  ${String(users).padStart(5)} | ${(cases.length / wave.seconds).toFixed(1).padStart(10)} | ${String(t.p50).padStart(9)} | ${String(t.p95).padStart(6)} | ${String(t.max).padStart(6)} | ${String(errors).padStart(6)} | ${changed}`);
+    if (errors > 0 || changed > 0) failed = true;
+    const firstError = wave.results.find((r) => r.error);
+    if (firstError) console.log(`        first error: ${firstError.error}`);
+  }
+
+  // 5. Mixed workload: people asking while documents are replaced, the list is refreshed and an eval runs
+  const mixedUsers = Math.min(20, Math.max(...USERS));
+  let polls = 0;
+  let pollErrors = 0;
+  let polling = true;
+  const poller = (async () => {
+    while (polling) {
+      try {
+        await (await request("/api/documents")).arrayBuffer();
+        await (await request("/api/evals/runs")).arrayBuffer();
+        polls += 1;
+      } catch {
+        pollErrors += 1;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  })();
+  let evalNote = "not started";
+  const evalStart = await fetch(`${BASE}/api/evals/runs`, { method: "POST" });
+  const evalRun = evalStart.ok ? await evalStart.json() : null;
+  const [mixed, reupload] = await Promise.all([runWave(cases, mixedUsers), uploadAll(offices.slice(0, Math.min(500, DOCS)), UPLOAD_CONCURRENCY)]);
+  if (evalRun) {
+    for (let i = 0; i < 300; i += 1) {
+      const state = await (await request(`/api/evals/runs/${evalRun.id}`)).json();
+      evalNote = `${state.status}, ${state.summary.passed} of ${state.summary.completed} passed`;
+      if (state.status !== "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  } else evalNote = `refused with ${evalStart.status}`;
+  polling = false;
+  await poller;
+  const mt = stats(mixed.results.filter((r) => !r.error).map((r) => r.ms));
+  const mixedErrors = mixed.results.filter((r) => r.error).length;
+  const mixedChanged = mixed.results.filter((r, i) => r.ok !== solo.results[i].ok).length;
+  console.log(`\nMixed workload: ${mixedUsers} users asking while ${reupload.times.length} documents are replaced, the lists are polled and an eval runs`);
+  console.log(`  questions: ${(cases.length / mixed.seconds).toFixed(1)} per second, median ${mt.p50} ms, p95 ${mt.p95} ms, max ${mt.max} ms, errors ${mixedErrors}, answers that changed ${mixedChanged}`);
+  console.log(`  uploads: ${reupload.times.length} in ${(reupload.ms / 1000).toFixed(1)} s, p95 ${stats(reupload.times).p95} ms`);
+  console.log(`  list polls: ${polls} ok, ${pollErrors} failed; eval run: ${evalNote}`);
+  const after = await (await request("/api/documents")).json();
+  console.log(`  documents afterwards: ${after.length} (expected ${listing.value.length})`);
+  if (mixedErrors > 0 || mixedChanged > 0 || pollErrors > 0 || after.length !== listing.value.length) failed = true;
 
   // Fail the process when a check fails, so the script can gate a release.
-  if (allThree < cases.length || invalid > 0 || !absent.run.abstained) process.exitCode = 1;
+  if (failed) process.exitCode = 1;
 }
 
 if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}` || import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"))) {

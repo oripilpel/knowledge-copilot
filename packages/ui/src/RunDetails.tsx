@@ -114,7 +114,9 @@ export function Evidence({ run, activeCitation, onCite }: EvidenceProps) {
             </li>
           ))}
           <li>
-            <span className="step-name">{run.abstained ? "Declined to answer" : "Answered"}</span>
+            <span className="step-name">
+              {!run.abstained ? "Answered" : run.citations.length === 0 ? "Declined to answer" : "Reported a gap, with a cited pointer"}
+            </span>
             <span className="step-summary">
               after {plural(run.iterations, "model turn")}
               {run.stop_reason !== "end_turn" && ` (stopped: ${run.stop_reason})`}

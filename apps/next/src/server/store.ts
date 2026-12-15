@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { ChunkRef, DocumentInfo, EvalResult, EvalRun, LlmMode, Run } from "@copilot/ui/types";
 import { chunkDocument } from "./chunking";
 import { summarize } from "./metrics";
-import { buildFtsQuery } from "./text";
+import { queryTerms, toFtsQuery } from "./text";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS documents (
@@ -63,9 +63,14 @@ interface EvalRunRow {
   finished_at: string | null;
 }
 
+const PRUNE_MIN_PASSAGES = 2_000;
+const PRUNE_SHARE = 0.2;
+
 /** All persistence for the app: documents, passages, the keyword index, runs and eval runs. */
 export class Store {
   private db: DatabaseSync;
+  private termCounts = new Map<string, number>();
+  private termCountsAt = 0;
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -144,9 +149,35 @@ export class Store {
   // ---- retrieval -------------------------------------------------------
 
   /** BM25 keyword search over passages. Headings weigh double. */
+  /**
+   * On a large knowledge base, drop query words that appear in a large share of all passages ("office" in a
+   * corpus of office guides). They cannot tell passages apart, yet each one forces the ranking to score every
+   * passage that contains it. Rarer words decide the ranking either way. Small knowledge bases are left alone.
+   */
+  private selectiveTerms(terms: string[]): string[] {
+    const total = (this.db.prepare(`SELECT count(*) AS n FROM chunks`).get() as Row).n as number;
+    if (total < PRUNE_MIN_PASSAGES) return terms;
+    // Counts are cached and thrown away once the knowledge base has grown or shrunk by a tenth.
+    if (Math.abs(total - this.termCountsAt) > this.termCountsAt * 0.1) {
+      this.termCounts.clear();
+      this.termCountsAt = total;
+    }
+    const count = this.db.prepare(`SELECT count(*) AS n FROM chunks_fts WHERE chunks_fts MATCH ?`);
+    const rare = terms.filter((term) => {
+      let n = this.termCounts.get(term);
+      if (n === undefined) {
+        n = (count.get(`"${term}"`) as Row).n as number;
+        this.termCounts.set(term, n);
+      }
+      return n <= total * PRUNE_SHARE;
+    });
+    return rare.length > 0 ? rare : terms;
+  }
+
   search(query: string, limit = 5): ChunkRef[] {
-    const fts = buildFtsQuery(query);
-    if (!fts) return [];
+    const terms = queryTerms(query);
+    if (terms.length === 0) return [];
+    const fts = toFtsQuery(this.selectiveTerms(terms));
     return this.db
       .prepare(
         `SELECT ${CHUNK_COLUMNS}

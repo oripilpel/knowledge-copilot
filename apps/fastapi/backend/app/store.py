@@ -10,7 +10,10 @@ from typing import Any, Literal
 from .chunking import chunk_document
 from .metrics import summarize
 from .schemas import ChunkRef, DocumentInfo, EvalResult, EvalRun, LlmMode, Run
-from .text import build_fts_query
+from .text import query_terms, to_fts_query
+
+PRUNE_MIN_PASSAGES = 2_000
+PRUNE_SHARE = 0.2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -65,6 +68,8 @@ class Store:
         # One connection is shared by the event loop and FastAPI's threadpool, so every use takes the lock.
         # It is re-entrant because a write (upsert) reads back through the public methods.
         self._lock = threading.RLock()
+        self._term_counts: dict[str, int] = {}
+        self._term_counts_at = 0
         # isolation_level=None: autocommit, with explicit BEGIN/COMMIT around multi-statement writes.
         self._db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -156,11 +161,37 @@ class Store:
 
     # ---- retrieval -------------------------------------------------------
 
+    def _selective_terms(self, terms: list[str]) -> list[str]:
+        """
+        On a large knowledge base, drop query words that appear in a large share of all passages ("office" in a
+        corpus of office guides). They cannot tell passages apart, yet each one forces the ranking to score every
+        passage that contains it. Rarer words decide the ranking either way. Small knowledge bases are left alone.
+        """
+        with self._lock:
+            row = self._one("SELECT count(*) AS n FROM chunks")
+            total = int(row["n"]) if row else 0
+            if total < PRUNE_MIN_PASSAGES:
+                return terms
+            # Counts are cached and thrown away once the knowledge base has grown or shrunk by a tenth.
+            if abs(total - self._term_counts_at) > self._term_counts_at * 0.1:
+                self._term_counts.clear()
+                self._term_counts_at = total
+            rare = []
+            for term in terms:
+                n = self._term_counts.get(term)
+                if n is None:
+                    counted = self._one("SELECT count(*) AS n FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{term}"',))
+                    n = self._term_counts[term] = int(counted["n"]) if counted else 0
+                if n <= total * PRUNE_SHARE:
+                    rare.append(term)
+            return rare or terms
+
     def search(self, query: str, limit: int = 5) -> list[ChunkRef]:
         """BM25 keyword search over passages. Headings weigh double."""
-        fts = build_fts_query(query)
-        if not fts:
+        terms = query_terms(query)
+        if not terms:
             return []
+        fts = to_fts_query(self._selective_terms(terms))
         rows = self._all(
             f"""SELECT {CHUNK_COLUMNS}
                 FROM chunks_fts f

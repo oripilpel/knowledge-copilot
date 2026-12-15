@@ -139,3 +139,17 @@ def test_knows_whether_an_eval_run_is_in_progress() -> None:
     assert store.has_running_eval_run() is True
     store.finish_eval_run(run.id, "completed")
     assert store.has_running_eval_run() is False
+
+
+def test_large_knowledge_base_search_drops_common_words_and_still_ranks_the_right_passage_first() -> None:
+    store = Store(":memory:")
+    for i in range(1, 2501):
+        add_document(
+            store,
+            f"office-{i:04d}.md",
+            f"# Office {i:04d} Guide\n\n## Network\nThe visitor wifi password at Office {i:04d} is code-{i * 7}.",
+        )
+    # "office", "visitor", "wifi" and "password" are in all 2,500 passages; only the id tells them apart.
+    assert store.search("What is the visitor wifi password at Office 2311?")[0].doc_name == "office-2311.md"
+    # A question made only of common words must still return something rather than an empty query.
+    assert len(store.search("visitor wifi password office")) > 0
