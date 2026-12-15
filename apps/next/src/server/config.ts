@@ -10,6 +10,8 @@ export interface Config {
   effort: "low" | "medium" | "high" | "xhigh" | "max";
   codexModel: string;
   codexEffort: string;
+  claudeCliModel: string;
+  cliMaxProcesses: number;
   dbPath: string;
   sharedDir: string;
   maxIterations: number;
@@ -17,6 +19,7 @@ export interface Config {
   maxConcurrentChats: number;
 }
 
+const MODES: LlmMode[] = ["mock", "codex", "claude-cli"];
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -25,9 +28,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     // "mock" runs a scripted stand-in model so the app, tests and evals work with no credentials.
     // "codex" answers through the Codex command-line tool and a ChatGPT sign-in; see server/codex.ts.
-    llmMode: env.LLM_MODE === "mock" ? "mock" : env.LLM_MODE === "codex" ? "codex" : "anthropic",
+    // "claude-cli" answers through the Claude Code command-line tool and a Claude subscription; see server/claude-cli.ts.
+    llmMode: MODES.find((m) => m === env.LLM_MODE) ?? "anthropic",
     codexModel: env.COPILOT_CODEX_MODEL || "gpt-6.2-sol",
     codexEffort: env.COPILOT_CODEX_EFFORT || "low",
+    // An alias such as "opus" or "sonnet" picks the newest model of that line that the installed CLI knows.
+    claudeCliModel: env.COPILOT_CLAUDE_CLI_MODEL || "opus",
+    // Command-line tool processes allowed at once in the codex and claude-cli modes; further calls wait.
+    cliMaxProcesses: Math.max(1, Number(env.COPILOT_CLI_MAX_PROCESSES) || 2),
     model,
     judgeModel: env.COPILOT_JUDGE_MODEL || model,
     effort,

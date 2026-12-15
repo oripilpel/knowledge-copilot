@@ -17,6 +17,7 @@ def test_indexes_the_sample_documents_and_finds_the_right_passage_by_keyword() -
         "it-security.md",
         "product-faq.md",
         "support-escalation.md",
+        "travel-tips.md",
     ]
     top = store.search("hotel cap per night Tel Aviv")[0]
     assert top.doc_name == "expense-policy.md"

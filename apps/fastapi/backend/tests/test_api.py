@@ -70,10 +70,11 @@ def test_seed_loads_the_sample_documents_and_is_safe_to_repeat(client: TestClien
         "it-security.md",
         "product-faq.md",
         "support-escalation.md",
+        "travel-tips.md",
     ]
     assert set(seeded.json()[0]) == {"id", "name", "chunk_count", "char_count", "created_at"}
     client.post("/api/documents/seed")
-    assert len(client.get("/api/documents").json()) == 5
+    assert len(client.get("/api/documents").json()) == 6
 
 
 def test_uploads_lists_and_deletes_a_document(client: TestClient) -> None:

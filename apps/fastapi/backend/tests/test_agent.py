@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 
 from app.agent import answer_question
+from app.claude_cli import ClaudeCliModel, _first_reply, _read_events, create_claude_cli_runner
 from app.codex import CodexModel, create_codex_runner
-from app.config import Config
+from app.config import Config, load_config
+from app.errors import CliError
 from app.llm import JudgeInput, JudgeVerdict, ToolCall, TurnRequest, TurnResult
 from app.pricing import cost_usd
 from app.schemas import ChatEvent, ChatMessage, Usage
@@ -199,3 +201,85 @@ def test_codex_adapter_turns_malformed_arguments_into_a_tool_error() -> None:
 def test_codex_runner_refuses_names_that_are_not_plain_identifiers() -> None:
     with pytest.raises(ValueError, match="Invalid Codex model"):
         create_codex_runner("gpt & calc", "low")
+
+
+def test_claude_cli_adapter_is_selected_by_mode_and_drives_the_same_loop() -> None:
+    config = load_config({"LLM_MODE": "claude-cli", "COPILOT_CLAUDE_CLI_MODEL": "test-model", "COPILOT_DB": ":memory:"})
+    assert config.llm_mode == "claude-cli"
+    turns = 0
+
+    async def runner(prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            call = {"name": "search_docs", "arguments_json": '{"query":"PTO carry over"}'}
+            return json.dumps({"tool_calls": [call], "answer": ""}), Usage()
+        found = re.search(r"\[c(\d+)\]", prompt.split('"from":"tool"')[1])
+        assert found
+        assert '"call":"claude-cli_1"' in prompt
+        return json.dumps({"tool_calls": [], "answer": f"Up to five days carry over [c{found.group(1)}]."}), Usage()
+
+    run = asyncio.run(
+        answer_question(make_deps(ClaudeCliModel(config, runner)), "How many unused PTO days can I carry over?")
+    )
+    assert (run.llm_mode, run.model, run.stop_reason) == ("claude-cli", "claude-cli:test-model", "end_turn")
+    assert len(run.citations) == 1
+
+
+def test_claude_cli_adapter_reports_a_reply_that_is_not_the_expected_json() -> None:
+    async def runner(_prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        return "Paris", Usage()
+
+    config = Config("claude-cli", "m", "m", "medium", ":memory:", SHARED_DIR)
+    request = TurnRequest(system="s", tools=[], messages=[{"role": "user", "content": "hi"}])
+    with pytest.raises(CliError, match="Claude CLI returned a reply"):
+        asyncio.run(ClaudeCliModel(config, runner).turn(request))
+
+
+def test_claude_cli_runner_refuses_names_that_are_not_plain_identifiers() -> None:
+    with pytest.raises(ValueError, match="Invalid Claude CLI model"):
+        create_claude_cli_runner("opus --dangerously-skip-permissions")
+
+
+def test_claude_cli_takes_the_first_step_from_the_events_and_ignores_what_follows() -> None:
+    def assistant(*content: dict[str, Any]) -> str:
+        return json.dumps({"type": "assistant", "message": {"content": list(content)}})
+
+    first = {"tool_calls": [{"name": "search_docs", "arguments_json": '{"query":"hotel"}'}], "answer": ""}
+    invented = {"tool_calls": [], "answer": "The cap is 999 USD [c1]."}
+    lines = [
+        json.dumps({"type": "system"}),
+        assistant({"type": "thinking"}, {"type": "tool_use", "name": "StructuredOutput", "input": first}),
+        assistant({"type": "tool_use", "name": "StructuredOutput", "input": invented}),
+        json.dumps({"type": "result", "structured_output": invented}),
+    ]
+    assert _first_reply(_read_events("\n".join(lines))) == first
+    assert _first_reply(_read_events("[" + ",".join(lines) + "]")) == first
+    # A direct call to one of the app's tools is the same step in another form.
+    direct = assistant({"type": "tool_use", "name": "search_docs", "input": {"query": "gym"}})
+    assert _first_reply(_read_events(direct)) == {
+        "tool_calls": [{"name": "search_docs", "arguments_json": '{"query": "gym"}'}],
+        "answer": "",
+    }
+    assert _first_reply(_read_events("not json")) is None
+
+
+def test_cli_models_run_at_most_the_allowed_number_of_processes_at_once() -> None:
+    active = peak = 0
+
+    async def runner(_prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.005)
+        active -= 1
+        return json.dumps({"tool_calls": [], "answer": "Done."}), Usage()
+
+    async def burst() -> None:
+        config = Config("claude-cli", "m", "m", "medium", ":memory:", SHARED_DIR, cli_max_processes=2)
+        model = ClaudeCliModel(config, runner)
+        request = TurnRequest(system="s", tools=[], messages=[{"role": "user", "content": "hi"}])
+        await asyncio.gather(*(model.turn(request) for _ in range(7)))
+
+    asyncio.run(burst())
+    assert peak == 2

@@ -84,6 +84,10 @@ def create_model_client(config: Config) -> ModelClient:
         from .codex import CodexModel  # imported here because codex.py builds on this module
 
         return CodexModel(config)
+    if config.llm_mode == "claude-cli":
+        from .claude_cli import ClaudeCliModel
+
+        return ClaudeCliModel(config)
     return AnthropicModel(config)
 
 

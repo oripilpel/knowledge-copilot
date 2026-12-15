@@ -8,6 +8,10 @@ from .documents import ValidationError
 logger = logging.getLogger("copilot")
 
 
+class CliError(Exception):
+    """A command-line model tool (cli.py) could not produce a reply. The message is safe to show in the UI."""
+
+
 class HttpError(Exception):
     """A request refused before it reaches the app logic: wrong origin, wrong type or too large."""
 
@@ -26,8 +30,7 @@ def describe_error(error: BaseException) -> tuple[int, str]:
         return 400, str(error)
     if isinstance(error, HttpError):
         return error.status, str(error)
-    # Checked by name: codex.py imports the model module, which this module must not depend on.
-    if type(error).__name__ == "CodexError":
+    if isinstance(error, CliError):
         return 502, str(error)
     if isinstance(error, anthropic.AuthenticationError):
         return 502, f"Claude rejected the credentials. {_OFFLINE_HINT}"

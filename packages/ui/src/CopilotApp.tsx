@@ -75,10 +75,12 @@ export function CopilotApp() {
         )}
       </header>
 
-      {health?.llm_mode === "codex" && (
+      {(health?.llm_mode === "codex" || health?.llm_mode === "claude-cli") && (
         <p className="notice" role="status">
-          Answering through the Codex command line with a ChatGPT sign-in, not Claude. Tool use is emulated and each step
-          starts a new process, so answers take longer and arrive all at once.
+          {health.llm_mode === "codex"
+            ? "Answering through the Codex command line with a ChatGPT sign-in, not Claude."
+            : "Answering through the Claude command line with a Claude subscription, not the Claude API."}{" "}
+          Tool use is emulated and each step starts a new process, so answers take longer and arrive all at once.
         </p>
       )}
       {health?.llm_mode === "mock" && (

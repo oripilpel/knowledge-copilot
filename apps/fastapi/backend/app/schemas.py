@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
-LlmMode = Literal["anthropic", "mock", "codex"]
+LlmMode = Literal["anthropic", "mock", "codex", "claude-cli"]
 Correctness = Literal["correct", "partial", "incorrect"]
 EvalStatus = Literal["running", "completed", "failed"]
 

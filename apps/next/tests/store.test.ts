@@ -17,6 +17,7 @@ describe("Store", () => {
       "it-security.md",
       "product-faq.md",
       "support-escalation.md",
+      "travel-tips.md",
     ]);
     const top = store.search("hotel cap per night Tel Aviv")[0];
     expect(top.doc_name).toBe("expense-policy.md");

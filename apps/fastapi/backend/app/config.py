@@ -27,6 +27,10 @@ class Config:
     eval_concurrency: int = 3
     codex_model: str = "gpt-6.2-sol"
     codex_effort: str = "low"
+    # An alias such as "opus" or "sonnet" picks the newest model of that line that the installed CLI knows.
+    claude_cli_model: str = "opus"
+    # Command-line tool processes allowed at once in the codex and claude-cli modes; further calls wait.
+    cli_max_processes: int = 2
     # Each chat is a multi-step model run that costs money, so the number in flight is capped.
     max_concurrent_chats: int = 64
 
@@ -38,7 +42,10 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     return Config(
         # "mock" runs a scripted stand-in model so the app, tests and evals work with no credentials.
         # "codex" answers through the Codex command-line tool and a ChatGPT sign-in; see codex.py.
-        llm_mode=mode if (mode := env.get("LLM_MODE")) in ("mock", "codex") else "anthropic",  # type: ignore[arg-type]
+        # "claude-cli" answers through the Claude Code command-line tool and a Claude subscription; see claude_cli.py.
+        llm_mode=mode if (mode := env.get("LLM_MODE")) in ("mock", "codex", "claude-cli") else "anthropic",  # type: ignore[arg-type]
+        claude_cli_model=env.get("COPILOT_CLAUDE_CLI_MODEL") or "opus",
+        cli_max_processes=max(1, int(raw)) if (raw := env.get("COPILOT_CLI_MAX_PROCESSES", "")).isdigit() else 2,
         codex_model=env.get("COPILOT_CODEX_MODEL") or "gpt-6.2-sol",
         codex_effort=env.get("COPILOT_CODEX_EFFORT") or "low",
         max_concurrent_chats=max(1, int(raw)) if (raw := env.get("COPILOT_MAX_CONCURRENT_CHATS", "")).isdigit() else 64,

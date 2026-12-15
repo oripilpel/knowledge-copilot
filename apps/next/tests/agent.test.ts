@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent } from "@copilot/ui/types";
 import { answerQuestion } from "@/server/agent";
-import { CodexModel, createCodexRunner, renderConversation } from "@/server/codex";
+import { ClaudeCliModel, createClaudeCliRunner, firstReply } from "@/server/claude-cli";
+import { limitConcurrency, renderConversation } from "@/server/cli";
+import { CodexModel, createCodexRunner } from "@/server/codex";
 import { loadConfig } from "@/server/config";
 import type { JudgeVerdict, ModelClient, TurnRequest, TurnResult } from "@/server/llm";
 import { costUsd } from "@/server/pricing";
@@ -187,5 +189,68 @@ describe("Codex model adapter", () => {
 
   it("refuses model names that are not plain identifiers", () => {
     expect(() => createCodexRunner("gpt & calc", "low")).toThrow(/Invalid Codex model/);
+  });
+});
+
+describe("Claude CLI model adapter", () => {
+  it("is selected by LLM_MODE=claude-cli and drives the same loop under its own name", async () => {
+    const config = loadConfig({ ...process.env, LLM_MODE: "claude-cli", COPILOT_CLAUDE_CLI_MODEL: "test-model" });
+    expect(config.llmMode).toBe("claude-cli");
+    let turn = 0;
+    const model = new ClaudeCliModel(config, async (prompt) => {
+      turn += 1;
+      const id = /\[c(\d+)\]/.exec(prompt.split('"from":"tool"')[1] ?? "")?.[1];
+      const reply =
+        turn === 1
+          ? { tool_calls: [{ name: "search_docs", arguments_json: '{"query":"PTO carry over"}' }], answer: "" }
+          : { tool_calls: [], answer: `Up to five days carry over [c${id}].` };
+      return { text: JSON.stringify(reply), usage };
+    });
+    const run = await answerQuestion(makeDeps(model), "How many unused PTO days can I carry over?");
+    expect(run).toMatchObject({ llm_mode: "claude-cli", model: "claude-cli:test-model", stop_reason: "end_turn" });
+    expect(run.citations).toHaveLength(1);
+  });
+
+  it("takes the model's first step from the CLI events and ignores what it adds afterwards", () => {
+    const assistant = (content: object[]) => JSON.stringify({ type: "assistant", message: { content } });
+    const first = { tool_calls: [{ name: "search_docs", arguments_json: '{"query":"hotel"}' }], answer: "" };
+    const invented = { tool_calls: [], answer: "The cap is 999 USD [c1]." };
+    const lines = [
+      JSON.stringify({ type: "system" }),
+      assistant([{ type: "thinking" }, { type: "tool_use", name: "StructuredOutput", input: first }]),
+      assistant([{ type: "tool_use", name: "StructuredOutput", input: invented }]),
+      JSON.stringify({ type: "result", structured_output: invented }),
+    ];
+    expect(firstReply(lines.join("\n"))).toEqual(first);
+    expect(firstReply(`[${lines.join(",")}]`)).toEqual(first);
+    // A direct call to one of the app's tools is the same step in another form.
+    const direct = assistant([{ type: "tool_use", name: "search_docs", input: { query: "gym" } }]);
+    expect(firstReply(direct)).toEqual({ tool_calls: [{ name: "search_docs", arguments_json: '{"query":"gym"}' }], answer: "" });
+    expect(firstReply("not json")).toBeUndefined();
+  });
+
+  it("reports a reply that is not the expected JSON as a Claude CLI error", async () => {
+    const config = loadConfig({ ...process.env, LLM_MODE: "claude-cli" });
+    const model = new ClaudeCliModel(config, async () => ({ text: "Paris", usage }));
+    await expect(model.turn({ system: "s", tools: [], messages: [{ role: "user", content: "hi" }] })).rejects.toThrow(/Claude CLI returned a reply/);
+  });
+
+  it("runs at most the allowed number of CLI processes at once", async () => {
+    let active = 0;
+    let peak = 0;
+    const run = limitConcurrency(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return { text: "{}", usage };
+    }, 2);
+    const replies = await Promise.all(Array.from({ length: 7 }, () => run("p", {})));
+    expect(replies).toHaveLength(7);
+    expect(peak).toBe(2);
+  });
+
+  it("refuses model names that are not plain identifiers", () => {
+    expect(() => createClaudeCliRunner("opus --dangerously-skip-permissions")).toThrow(/Invalid Claude CLI model/);
   });
 });

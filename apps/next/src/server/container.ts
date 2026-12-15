@@ -2,7 +2,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { AgentDeps } from "./agent";
 import { loadConfig, type Config } from "./config";
 import { ValidationError } from "./documents";
-import { CodexError, CodexModel } from "./codex";
+import { ClaudeCliModel } from "./claude-cli";
+import { CliError } from "./cli";
+import { CodexModel } from "./codex";
 import { HttpError } from "./http";
 import { AnthropicModel, MockModel, type ModelClient } from "./llm";
 import { Store } from "./store";
@@ -15,7 +17,8 @@ export interface App extends AgentDeps {
 
 export function createModelClient(config: Config): ModelClient {
   if (config.llmMode === "mock") return new MockModel();
-  return config.llmMode === "codex" ? new CodexModel(config) : new AnthropicModel(config);
+  if (config.llmMode === "codex") return new CodexModel(config);
+  return config.llmMode === "claude-cli" ? new ClaudeCliModel(config) : new AnthropicModel(config);
 }
 
 // Kept on globalThis so Next.js dev-mode module reloads reuse one database connection.
@@ -39,7 +42,7 @@ export function getApp(): App {
 export function describeError(error: unknown): { status: number; message: string } {
   if (error instanceof ValidationError) return { status: 400, message: error.message };
   if (error instanceof HttpError) return { status: error.status, message: error.message };
-  if (error instanceof CodexError) return { status: 502, message: error.message };
+  if (error instanceof CliError) return { status: 502, message: error.message };
   if (error instanceof Anthropic.AuthenticationError) {
     return {
       status: 502,
