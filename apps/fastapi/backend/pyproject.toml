@@ -1,0 +1,32 @@
+[project]
+name = "copilot-backend"
+version = "0.1.0"
+description = "Knowledge copilot backend (FastAPI + Python). Same HTTP API as the Next.js version."
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic",
+    "fastapi",
+    "pydantic",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "httpx",
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

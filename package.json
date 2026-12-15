@@ -1,0 +1,18 @@
+{
+  "name": "kb-copilot",
+  "private": true,
+  "description": "Internal knowledge copilot with an evaluation dashboard, built twice: Next.js + TypeScript and React + FastAPI.",
+  "workspaces": [
+    "packages/*",
+    "apps/next",
+    "apps/fastapi/web"
+  ],
+  "scripts": {
+    "dev:next": "npm run dev -w @copilot/next",
+    "dev:fastapi-web": "npm run dev -w @copilot/fastapi-web",
+    "test": "npm run test -w @copilot/next",
+    "lint": "npm run lint -w @copilot/ui && npm run lint -w @copilot/next && npm run lint -w @copilot/fastapi-web",
+    "typecheck": "npm run typecheck -w @copilot/ui && npm run typecheck -w @copilot/next && npm run typecheck -w @copilot/fastapi-web",
+    "build": "npm run build -w @copilot/next && npm run build -w @copilot/fastapi-web"
+  }
+}

@@ -1,0 +1,34 @@
+import path from "node:path";
+import type { LlmMode } from "@copilot/ui/types";
+
+export const BACKEND_NAME = "Next.js + TypeScript";
+
+export interface Config {
+  llmMode: LlmMode;
+  model: string;
+  judgeModel: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max";
+  dbPath: string;
+  sharedDir: string;
+  maxIterations: number;
+  evalConcurrency: number;
+}
+
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const model = env.COPILOT_MODEL || "claude-opus-5-5";
+  const effort = EFFORTS.find((e) => e === env.COPILOT_EFFORT) ?? "medium";
+  return {
+    // "mock" runs a scripted stand-in model so the app, tests and evals work with no credentials.
+    llmMode: env.LLM_MODE === "mock" ? "mock" : "anthropic",
+    model,
+    judgeModel: env.COPILOT_JUDGE_MODEL || model,
+    effort,
+    dbPath: env.COPILOT_DB || path.join(process.cwd(), "data", "copilot.db"),
+    // The sample documents and eval set live at the repo root and are shared with the FastAPI version.
+    sharedDir: env.COPILOT_SHARED_DIR || path.resolve(process.cwd(), "..", "..", "shared"),
+    maxIterations: 8,
+    evalConcurrency: 3,
+  };
+}
