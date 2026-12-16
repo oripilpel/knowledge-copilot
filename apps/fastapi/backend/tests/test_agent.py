@@ -2,6 +2,8 @@ import asyncio
 import copy
 import json
 import re
+import sys
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -10,6 +12,7 @@ import pytest
 
 from app.agent import answer_question
 from app.claude_cli import ClaudeCliModel, _first_reply, _read_events, create_claude_cli_runner
+from app.cli import run_cli
 from app.codex import CodexModel, create_codex_runner
 from app.config import Config, load_config
 from app.errors import CliError
@@ -239,6 +242,9 @@ def test_claude_cli_adapter_reports_a_reply_that_is_not_the_expected_json() -> N
 def test_claude_cli_runner_refuses_names_that_are_not_plain_identifiers() -> None:
     with pytest.raises(ValueError, match="Invalid Claude CLI model"):
         create_claude_cli_runner("opus --dangerously-skip-permissions")
+    for name in ("--dangerously-skip-permissions", "mod\u00e8le"):
+        with pytest.raises(ValueError, match="Invalid Claude CLI model"):
+            create_claude_cli_runner(name)
 
 
 def test_claude_cli_takes_the_first_step_from_the_events_and_ignores_what_follows() -> None:
@@ -262,6 +268,81 @@ def test_claude_cli_takes_the_first_step_from_the_events_and_ignores_what_follow
         "answer": "",
     }
     assert _first_reply(_read_events("not json")) is None
+
+
+def test_claude_cli_reads_a_message_sent_as_several_events_and_prefers_a_direct_tool_call() -> None:
+    def assistant(message_id: str, content: Any) -> str:
+        return json.dumps({"type": "assistant", "message": {"id": message_id, "content": content}})
+
+    def call(query: str) -> dict[str, Any]:
+        return {"type": "tool_use", "name": "search_docs", "input": {"query": query}}
+
+    answer = {"type": "tool_use", "name": "StructuredOutput", "input": {"tool_calls": [], "answer": "999 USD."}}
+    searches = {
+        "tool_calls": [
+            {"name": "search_docs", "arguments_json": '{"query": "a"}'},
+            {"name": "search_docs", "arguments_json": '{"query": "b"}'},
+        ],
+        "answer": "",
+    }
+    # Two calls of one message arrive as two events; a later message is not part of the first step.
+    split = [assistant("m1", [{"type": "text", "text": "Searching."}]), assistant("m1", [call("a")])]
+    split += [assistant("m1", [call("b")]), assistant("m2", [call("c")])]
+    assert _first_reply(_read_events("\n".join(split))) == searches
+    # An answer sent beside a search would skip the search, so the search is taken.
+    mixed = [assistant("m1", [call("a")]), assistant("m1", [call("b"), answer])]
+    assert _first_reply(_read_events("\n".join(mixed))) == searches
+    # Malformed content is skipped, and a line separator inside a string does not split an event.
+    assert _first_reply(_read_events(assistant("m1", [None, "text", 7]))) is None
+    assert _first_reply(_read_events(assistant("m1", "text"))) is None
+    separator = json.dumps({"type": "assistant", "message": {"content": [call("a\u2028b")]}}, ensure_ascii=False)
+    assert _first_reply(_read_events(separator))["tool_calls"][0]["name"] == "search_docs"
+
+
+def test_run_cli_stops_a_tool_that_never_reads_its_prompt_at_the_deadline() -> None:
+    started = time.monotonic()
+    with pytest.raises(CliError, match="did not reply within 1 seconds"):
+        run_cli("Test CLI", [sys.executable, "-c", "import time; time.sleep(60)"], "x" * 2_000_000, 1)
+    assert time.monotonic() - started < 10
+
+
+def test_run_cli_hides_the_listed_credentials_from_the_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COPILOT_TEST_SECRET", "secret")
+    script = "import os; print(os.environ.get('COPILOT_TEST_SECRET', 'none'))"
+    args = [sys.executable, "-c", script]
+    stdout, _stderr, code = run_cli("Test CLI", args, "", 30, without_env=("COPILOT_TEST_SECRET",))
+    assert (stdout.strip(), code) == ("none", 0)
+
+
+def test_cli_process_limit_is_read_the_same_way_for_odd_values() -> None:
+    values = ("0", "3", "-1", "2.5", "Infinity", "")
+    limits = [load_config({"COPILOT_CLI_MAX_PROCESSES": v}).cli_max_processes for v in values]
+    assert limits == [1, 3, 2, 2, 2, 2]
+
+
+def test_a_cancelled_call_keeps_its_slot_until_its_process_has_finished() -> None:
+    active = peak = 0
+
+    async def runner(_prompt: str, _schema: dict[str, Any]) -> tuple[str, Usage]:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.to_thread(time.sleep, 0.2)  # Like the real runner: a worker thread that cannot be cancelled.
+        active -= 1
+        return json.dumps({"tool_calls": [], "answer": "Done."}), Usage()
+
+    async def scenario() -> None:
+        config = Config("claude-cli", "m", "m", "medium", ":memory:", SHARED_DIR, cli_max_processes=1)
+        model = ClaudeCliModel(config, runner)
+        request = TurnRequest(system="s", tools=[], messages=[{"role": "user", "content": "hi"}])
+        first = asyncio.create_task(model.turn(request))
+        await asyncio.sleep(0.05)
+        first.cancel()
+        result = await model.turn(request)  # Must wait for the cancelled call's worker before it starts.
+        assert result.text == "Done."
+
+    asyncio.run(scenario())
+    assert peak == 1
 
 
 def test_cli_models_run_at_most_the_allowed_number_of_processes_at_once() -> None:

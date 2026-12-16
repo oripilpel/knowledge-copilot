@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatEvent } from "@copilot/ui/types";
 import { answerQuestion } from "@/server/agent";
 import { ClaudeCliModel, createClaudeCliRunner, firstReply } from "@/server/claude-cli";
-import { limitConcurrency, renderConversation } from "@/server/cli";
+import { CliError, limitConcurrency, renderConversation, runCli } from "@/server/cli";
 import { CodexModel, createCodexRunner } from "@/server/codex";
 import { loadConfig } from "@/server/config";
 import type { JudgeVerdict, ModelClient, TurnRequest, TurnResult } from "@/server/llm";
@@ -229,6 +229,44 @@ describe("Claude CLI model adapter", () => {
     expect(firstReply("not json")).toBeUndefined();
   });
 
+  it("reads one message sent as several events, and lets a direct tool call win over an answer sent with it", () => {
+    const assistant = (id: string, content: unknown) => JSON.stringify({ type: "assistant", message: { id, content } });
+    const call = (query: string) => ({ type: "tool_use", name: "search_docs", input: { query } });
+    const answer = { type: "tool_use", name: "StructuredOutput", input: { tool_calls: [], answer: "The cap is 999 USD." } };
+    const searches = { tool_calls: [{ name: "search_docs", arguments_json: '{"query":"a"}' }, { name: "search_docs", arguments_json: '{"query":"b"}' }], answer: "" };
+    // Two calls of one message arrive as two events; a later message is not part of the first step.
+    const split = [assistant("m1", [{ type: "text", text: "Searching." }]), assistant("m1", [call("a")]), assistant("m1", [call("b")]), assistant("m2", [call("c")])];
+    expect(firstReply(split.join("\n"))).toEqual(searches);
+    // An answer sent beside a search would skip the search, so the search is taken.
+    expect(firstReply([assistant("m1", [call("a")]), assistant("m1", [call("b"), answer])].join("\n"))).toEqual(searches);
+    // Malformed content is skipped, never thrown on.
+    expect(firstReply(assistant("m1", [null, "text", 7]))).toBeUndefined();
+    expect(firstReply(assistant("m1", "text"))).toBeUndefined();
+  });
+
+  it("stops a tool that never reads its prompt at the deadline", async () => {
+    const cli = { label: "Test CLI", command: process.execPath, args: ["-e", "setTimeout(() => {}, 60000)"], describeFailure: () => "failed" };
+    const started = Date.now();
+    await expect(runCli(cli, "x".repeat(2_000_000), 500)).rejects.toThrow(CliError);
+    expect(Date.now() - started).toBeLessThan(8_000);
+  }, 15_000);
+
+  it("keeps split characters whole and hides the listed credentials from the tool", async () => {
+    const script = 'const b = Buffer.from("caf\u00e9 " + (process.env.COPILOT_TEST_SECRET ?? "none")); process.stdout.write(b.subarray(0, 4)); setTimeout(() => process.stdout.write(b.subarray(4)), 50);';
+    const cli = { label: "Test CLI", command: process.execPath, args: ["-e", script], withoutEnv: ["COPILOT_TEST_SECRET"], describeFailure: () => "failed" };
+    process.env.COPILOT_TEST_SECRET = "secret";
+    try {
+      expect(await runCli(cli, "", 10_000)).toBe("caf\u00e9 none");
+    } finally {
+      delete process.env.COPILOT_TEST_SECRET;
+    }
+  }, 15_000);
+
+  it("reads the process limit the same way for odd values", () => {
+    const limit = (value: string) => loadConfig({ ...process.env, COPILOT_CLI_MAX_PROCESSES: value }).cliMaxProcesses;
+    expect(["0", "3", "-1", "2.5", "Infinity", ""].map(limit)).toEqual([1, 3, 2, 2, 2, 2]);
+  });
+
   it("reports a reply that is not the expected JSON as a Claude CLI error", async () => {
     const config = loadConfig({ ...process.env, LLM_MODE: "claude-cli" });
     const model = new ClaudeCliModel(config, async () => ({ text: "Paris", usage }));
@@ -252,5 +290,6 @@ describe("Claude CLI model adapter", () => {
 
   it("refuses model names that are not plain identifiers", () => {
     expect(() => createClaudeCliRunner("opus --dangerously-skip-permissions")).toThrow(/Invalid Claude CLI model/);
+    expect(() => createClaudeCliRunner("--dangerously-skip-permissions")).toThrow(/Invalid Claude CLI model/);
   });
 });

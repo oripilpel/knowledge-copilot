@@ -35,7 +35,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // An alias such as "opus" or "sonnet" picks the newest model of that line that the installed CLI knows.
     claudeCliModel: env.COPILOT_CLAUDE_CLI_MODEL || "opus",
     // Command-line tool processes allowed at once in the codex and claude-cli modes; further calls wait.
-    cliMaxProcesses: Math.max(1, Number(env.COPILOT_CLI_MAX_PROCESSES) || 2),
+    cliMaxProcesses: /^\d{1,3}$/.test(env.COPILOT_CLI_MAX_PROCESSES ?? "") ? Math.max(1, Number(env.COPILOT_CLI_MAX_PROCESSES)) : 2,
     model,
     judgeModel: env.COPILOT_JUDGE_MODEL || model,
     effort,

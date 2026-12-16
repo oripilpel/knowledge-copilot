@@ -1,8 +1,10 @@
+import atexit
 import json
 import logging
 import re
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +36,8 @@ def _parse(text: str) -> list[dict[str, Any]]:
 
 def _read_events(stdout: str) -> list[dict[str, Any]]:
     """The CLI's events: one JSON object per line, or a single JSON array in some setups."""
-    return _parse(stdout) or [e for line in stdout.splitlines() if line.strip() for e in _parse(line)]
+    # Split on the newline only: other line separators may appear inside a JSON string.
+    return _parse(stdout) or [e for line in stdout.split("\n") if line.strip() for e in _parse(line)]
 
 
 def _read_result(events: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -49,19 +52,54 @@ def _first_reply(events: list[dict[str, Any]]) -> Any:
     Once the conversation shows earlier tool calls, the model often calls the app's tool directly instead of
     listing it in the structured reply. The CLI has no such tool, but the intent is exact, so it is taken as the call.
     """
-    for event in events:
-        if event.get("type") != "assistant":
-            continue
-        blocks = (event.get("message") or {}).get("content") or []
-        calls = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
-        structured = next((c for c in calls if c.get("name") == "StructuredOutput"), None)
-        if structured:
-            return structured.get("input")
-        if calls:
-            listed = [{"name": str(c.get("name")), "arguments_json": json.dumps(c.get("input") or {})} for c in calls]
+    messages = [e for e in events if e.get("type") == "assistant"]
+    first = next((e for e in messages if _tool_uses(e)), None)
+    if first is not None:
+        # The CLI can send one message as several events, a block each, under the same message id.
+        message_id = _message(first).get("id")
+        same = [first] if message_id is None else [e for e in messages if _message(e).get("id") == message_id]
+        calls = [c for e in same for c in _tool_uses(e)]
+        native = [c for c in calls if c.get("name") != "StructuredOutput"]
+        # A direct tool call wins over a structured reply sent with it: a premature answer would skip the search.
+        if native:
+            listed = [{"name": str(c.get("name")), "arguments_json": json.dumps(c.get("input") or {})} for c in native]
             return {"tool_calls": listed, "answer": ""}
+        return calls[0].get("input")
     result = _read_result(events)
     return result.get("structured_output") if result else None
+
+
+def _message(event: dict[str, Any]) -> dict[str, Any]:
+    message = event.get("message")
+    return message if isinstance(message, dict) else {}
+
+
+def _tool_uses(event: dict[str, Any]) -> list[dict[str, Any]]:
+    content = _message(event).get("content")
+    blocks = content if isinstance(content, list) else []
+    return [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
+
+
+# With one of these set, the CLI would bill the API instead of using the subscription sign-in this mode promises.
+API_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+_work_dir: Path | None = None
+_work_dir_lock = threading.Lock()
+
+
+def _empty_folder() -> Path:
+    """
+    One empty working folder for the life of the server, with a random name so nothing else on the machine can
+    prepare it. It is shared between calls because on Windows the CLI can still hold its working folder for a
+    moment after it exits, so a folder per call could not be cleaned up. It is removed when the server
+    stops normally; a killed server leaves one empty folder.
+    """
+    global _work_dir
+    with _work_dir_lock:
+        if _work_dir is None or not _work_dir.exists():
+            _work_dir = Path(tempfile.mkdtemp(prefix="copilot-claude-"))
+            atexit.register(shutil.rmtree, _work_dir, ignore_errors=True)
+        return _work_dir
 
 
 def _failure_message(reason: str, code: int) -> str:
@@ -89,16 +127,13 @@ def create_claude_cli_runner(model: str, timeout_s: float = 180) -> CliRunner:
         executable = shutil.which("claude.exe") or shutil.which("claude")
         if not executable or executable.lower().endswith((".cmd", ".bat")):
             raise CliError("Could not find the native Claude Code CLI on the PATH. Install it on the server.")
-        # One shared empty working folder, never removed: the CLI writes nothing there, and on Windows it can
-        # still hold its working folder for a moment after it exits, so a folder per call could not be cleaned up.
-        tmp = Path(tempfile.gettempdir()) / "copilot-claude-empty"
-        tmp.mkdir(exist_ok=True)
+        tmp = _empty_folder()
         # The prompt goes in on stdin. The empty values switch off the CLI's own tools and every settings file.
         args = [executable, "-p", "--output-format", "stream-json", "--verbose", "--max-turns", "1"]
         args += ["--model", model, "--tools", ""]
         args += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
         args += ["--no-session-persistence", "--system-prompt", SYSTEM, "--json-schema", json.dumps(schema)]
-        stdout, stderr, code = run_cli(LABEL, args, prompt, timeout_s, cwd=str(tmp))
+        stdout, stderr, code = run_cli(LABEL, args, prompt, timeout_s, cwd=str(tmp), without_env=API_CREDENTIALS)
         events = _read_events(stdout)
         result = _read_result(events) or {}
         reply = _first_reply(events)

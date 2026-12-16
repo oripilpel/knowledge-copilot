@@ -72,7 +72,8 @@ export interface CliResult {
 /** Send one prompt to the tool and return its reply, which must match the JSON schema. */
 export type CliRunner = (prompt: string, schema: object) => Promise<CliResult>;
 
-export const SAFE_NAME = /^[\w.-]+$/;
+/** ASCII letters, digits, "_", "." and "-", starting with a letter or digit so a value can never read as an option. */
+export const SAFE_NAME = /^[A-Za-z0-9][\w.-]*$/;
 
 /** The command-line tool could not produce a reply. The message is safe to show in the UI. */
 export class CliError extends Error {}
@@ -101,6 +102,8 @@ export interface CliCommand {
   /** Start through a shell. Only for fixed, validated arguments: nothing from a request may reach a shell. */
   shell?: boolean;
   cwd?: string;
+  /** Environment variables the tool must not inherit, such as an API key that would bill the API instead of the subscription. */
+  withoutEnv?: string[];
   /** Turn a failed run into a message that is safe to show. The tool's own text can contain account details. */
   describeFailure: (stdout: string, stderr: string, code: number | null) => string;
   /** Whether a run that exited with an error still produced a usable reply. */
@@ -110,13 +113,16 @@ export interface CliCommand {
 /** Run the tool to the end, or stop it at the deadline. Resolves with its stdout; rejects with a CliError. */
 export function runCli(cli: CliCommand, prompt: string, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    const options = { windowsHide: true, cwd: cli.cwd, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"] };
+    const env = { ...process.env };
+    for (const name of cli.withoutEnv ?? []) delete env[name];
+    const options = { windowsHide: true, cwd: cli.cwd, env, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"] };
     const child = cli.shell
       ? spawn(`${cli.command} ${cli.args.map((a) => `"${a}"`).join(" ")}`, { ...options, shell: true })
       : spawn(cli.command, cli.args, { ...options, detached: process.platform !== "win32" });
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let overflowed = false;
     let giveUp: NodeJS.Timeout | undefined;
     const settle = (work: () => void) => {
       if (settled) return;
@@ -129,14 +135,22 @@ export function runCli(cli: CliCommand, prompt: string, timeoutMs: number): Prom
     const timer = setTimeout(() => {
       killTree(child);
       // A grandchild that keeps the output pipes open can delay "close" forever, so stop waiting for it.
-      giveUp = setTimeout(() => settle(() => reject(timedOut)), 5_000);
+      giveUp = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(() => reject(timedOut));
+      }, 5_000);
     }, timeoutMs);
 
-    child.stdout.on("data", (d: Buffer) => {
-      if (stdout.length < MAX_OUTPUT_CHARS) stdout += d.toString();
+    // Decoding as a stream keeps a character whole when it arrives split across two reads.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => {
+      if (stdout.length + d.length <= MAX_OUTPUT_CHARS) stdout += d;
+      else overflowed = true;
     });
-    child.stderr.on("data", (d: Buffer) => {
-      stderr = (stderr + d.toString()).slice(-8_000);
+    child.stderr.on("data", (d: string) => {
+      stderr = (stderr + d).slice(-8_000);
     });
     // The tool can exit before it has read the whole prompt; without a listener that write error would be unhandled.
     child.stdin.on("error", () => {});
@@ -146,9 +160,16 @@ export function runCli(cli: CliCommand, prompt: string, timeoutMs: number): Prom
     });
     child.on("close", (code) => {
       settle(() => {
-        if (giveUp !== undefined) return reject(timedOut);
-        if (code !== 0 && !cli.hasReply?.(stdout)) return reject(new CliError(cli.describeFailure(stdout, stderr, code)));
-        resolve(stdout);
+        // Nothing may throw out of this listener: the promise would never settle and its process slot would be lost.
+        try {
+          if (giveUp !== undefined) return reject(timedOut);
+          if (overflowed) return reject(new CliError(`The ${cli.label} returned more output than this app accepts.`));
+          if (code !== 0 && !cli.hasReply?.(stdout)) return reject(new CliError(cli.describeFailure(stdout, stderr, code)));
+          resolve(stdout);
+        } catch (error) {
+          console.error(`${cli.label} output could not be read:`, error);
+          reject(new CliError(`The ${cli.label} returned output that could not be read.`));
+        }
       });
     });
     child.stdin.end(prompt);

@@ -38,6 +38,9 @@ function describeFailure(stdout: string, stderr: string, code: number | null): s
   return `The Codex CLI failed (exit code ${code}). The details are in the server log.`;
 }
 
+/** With one of these set, the CLI would bill the API instead of using the ChatGPT sign-in this mode promises. */
+const API_CREDENTIALS = ["OPENAI_API_KEY", "CODEX_API_KEY"];
+
 /** Run `codex exec` once in an empty temporary folder and return its final message. */
 export function createCodexRunner(model: string, effort: string, timeoutMs = 180_000): CliRunner {
   if (!SAFE_NAME.test(model) || !SAFE_NAME.test(effort)) throw new Error("Invalid Codex model or effort name.");
@@ -58,7 +61,7 @@ export function createCodexRunner(model: string, effort: string, timeoutMs = 180
       // On Windows the CLI is a .cmd shim, which needs a shell to start. Every argument is fixed, validated
       // above, or a path created here, and each is quoted, so nothing from a request reaches the shell.
       const shell = process.platform === "win32";
-      const events = await runCli({ label: LABEL, command: "codex", args, shell, describeFailure }, prompt, timeoutMs);
+      const events = await runCli({ label: LABEL, command: "codex", args, shell, withoutEnv: API_CREDENTIALS, describeFailure }, prompt, timeoutMs);
       if (!fs.existsSync(outFile)) throw new CliError("The Codex CLI finished without writing a reply.");
       return { text: fs.readFileSync(outFile, "utf8"), usage: readUsage(events) };
     } finally {

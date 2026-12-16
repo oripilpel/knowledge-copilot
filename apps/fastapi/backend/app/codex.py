@@ -41,6 +41,10 @@ def _failure_message(reason: str, code: int) -> str:
     return f"The Codex CLI failed (exit code {code}). The details are in the server log."
 
 
+# With one of these set, the CLI would bill the API instead of using the ChatGPT sign-in this mode promises.
+API_CREDENTIALS = ("OPENAI_API_KEY", "CODEX_API_KEY")
+
+
 def create_codex_runner(model: str, effort: str, timeout_s: float = 180) -> CliRunner:
     """Run `codex exec` once in an empty temporary folder and return its final message and token usage."""
     if not SAFE_NAME.fullmatch(model) or not SAFE_NAME.fullmatch(effort):
@@ -59,7 +63,7 @@ def create_codex_runner(model: str, effort: str, timeout_s: float = 180) -> CliR
             args = [executable, "exec", "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "read-only"]
             args += ["--skip-git-repo-check", "--ephemeral", "--ignore-rules", "--json", "-C", str(work_dir)]
             args += ["--output-schema", str(schema_file), "-o", str(out_file), "-"]
-            stdout, stderr, code = run_cli(LABEL, args, prompt, timeout_s)
+            stdout, stderr, code = run_cli(LABEL, args, prompt, timeout_s, without_env=API_CREDENTIALS)
             if code != 0:
                 reason = _reported_error(stdout)
                 logger.error(

@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,11 @@ class Config:
     max_concurrent_chats: int = 64
 
 
+def _count(raw: str, default: int) -> int:
+    """A whole number of at least 1 written in plain digits, or the default."""
+    return max(1, int(raw)) if re.fullmatch(r"[0-9]{1,3}", raw) else default
+
+
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
     model = env.get("COPILOT_MODEL") or "claude-opus-5-5"
@@ -45,7 +51,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # "claude-cli" answers through the Claude Code command-line tool and a Claude subscription; see claude_cli.py.
         llm_mode=mode if (mode := env.get("LLM_MODE")) in ("mock", "codex", "claude-cli") else "anthropic",  # type: ignore[arg-type]
         claude_cli_model=env.get("COPILOT_CLAUDE_CLI_MODEL") or "opus",
-        cli_max_processes=max(1, int(raw)) if (raw := env.get("COPILOT_CLI_MAX_PROCESSES", "")).isdigit() else 2,
+        cli_max_processes=_count(env.get("COPILOT_CLI_MAX_PROCESSES", ""), 2),
         codex_model=env.get("COPILOT_CODEX_MODEL") or "gpt-6.2-sol",
         codex_effort=env.get("COPILOT_CODEX_EFFORT") or "low",
         max_concurrent_chats=max(1, int(raw)) if (raw := env.get("COPILOT_MAX_CONCURRENT_CHATS", "")).isdigit() else 64,
